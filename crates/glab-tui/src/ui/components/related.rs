@@ -1,10 +1,10 @@
 use glab_core::domain::{Issue, Item, MergeRequest};
-use glab_core::domain::{ItemKind, RelatedItem, Relation};
+use glab_core::domain::{ItemKind, ItemRef, RelatedItem, Relation};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::Overlay;
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Cmd, Effects, EventResult, GidOrRef};
 use crate::keybindings::KeyAction;
 use crate::ui::components::detail_body::{self, DetailBody, Row};
 use crate::ui::components::{chord_popup::ChordState, picker::PickerState};
@@ -162,20 +162,22 @@ fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
             app.ui.overlay = match choice {
                 Choice::Link(relation) => {
                     let rows = issue_rows(&app.data.issues, &gid);
-                    pick_target(label, rows, move |picked| Cmd::AddLink {
+                    pick_target(label, ItemKind::Issue, rows, move |target| Cmd::AddLink {
                         gid: gid.clone(),
-                        target_gid: picked,
+                        target,
                         relation,
                     })
                 }
                 // The merge request holds the line, so each side picks the
                 // other kind.
                 Choice::Mention(relation) => {
-                    let rows = match kind {
-                        ItemKind::Issue => mr_rows(&app.data.mrs, &gid),
-                        ItemKind::MergeRequest => issue_rows(&app.data.issues, &gid),
+                    let (target_kind, rows) = match kind {
+                        ItemKind::Issue => (ItemKind::MergeRequest, mr_rows(&app.data.mrs, &gid)),
+                        ItemKind::MergeRequest => {
+                            (ItemKind::Issue, issue_rows(&app.data.issues, &gid))
+                        }
                     };
-                    pick_target(label, rows, move |picked| {
+                    pick_target(label, target_kind, rows, move |picked| {
                         mention(kind, gid.clone(), picked, relation)
                     })
                 }
@@ -186,15 +188,16 @@ fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
 
 /// `kind` and `view_gid` are the view that asked, `picked` the other side;
 /// whichever is the merge request carries the line.
-fn mention(kind: ItemKind, view_gid: String, picked: String, relation: Relation) -> Cmd {
-    let (gid, target_gid) = if kind == ItemKind::MergeRequest {
-        (view_gid, picked)
+fn mention(kind: ItemKind, view_gid: String, picked: GidOrRef, relation: Relation) -> Cmd {
+    let view = GidOrRef::Gid(view_gid);
+    let (mr, target) = if kind == ItemKind::MergeRequest {
+        (view, picked)
     } else {
-        (picked, view_gid)
+        (picked, view)
     };
     Cmd::MentionInMr {
-        gid,
-        target_gid,
+        mr,
+        target,
         relation,
     }
 }
@@ -207,28 +210,46 @@ struct TargetRow {
     gid: String,
 }
 
+/// Also takes a typed reference or URL to an item of `target_kind`.
 fn pick_target(
     label: &str,
+    target_kind: ItemKind,
     rows: Vec<TargetRow>,
-    cmd: impl Fn(String) -> Cmd + 'static,
+    cmd: impl Fn(GidOrRef) -> Cmd + 'static,
 ) -> Overlay {
     let (labels, subtitles): (Vec<String>, Vec<String>) = rows
         .iter()
         .map(|r| (r.label.clone(), r.subtitle.clone()))
         .unzip();
+    let accept: fn(&str) -> bool = match target_kind {
+        ItemKind::Issue => |input| parse_as(input, ItemKind::Issue).is_some(),
+        ItemKind::MergeRequest => |input| parse_as(input, ItemKind::MergeRequest).is_some(),
+    };
     Overlay::Picker {
         state: PickerState::new(&format!("Link \u{2014} {label}"), labels, false)
-            .with_subtitles(subtitles),
+            .with_subtitles(subtitles)
+            .with_free_input(accept),
         on_complete: Box::new(move |values, app| {
-            let Some(row) = values
-                .first()
-                .and_then(|l| rows.iter().find(|r| &r.label == l))
-            else {
+            let Some(value) = values.first() else {
                 return;
             };
-            app.ui.pending_cmds.push(cmd(row.gid.clone()));
+            let target = match rows.iter().find(|r| &r.label == value) {
+                Some(row) => GidOrRef::Gid(row.gid.clone()),
+                None => match parse_as(value, target_kind) {
+                    Some(item) => GidOrRef::Ref(item),
+                    None => return,
+                },
+            };
+            app.ui.pending_cmds.push(cmd(target));
         }),
     }
+}
+
+fn parse_as(input: &str, kind: ItemKind) -> Option<ItemRef> {
+    let input = input.trim();
+    ItemRef::from_url(input)
+        .or_else(|| ItemRef::from_reference(input))
+        .filter(|r| r.kind == kind)
 }
 
 /// An issue's custom status beats its raw state.
@@ -243,9 +264,6 @@ fn mr_rows(mrs: &[MergeRequest], self_gid: &str) -> Vec<TargetRow> {
 }
 
 /// Leaves out the item itself: nothing relates to itself.
-///
-/// ponytail: offers only what has been fetched; naming something outside the
-/// team's scope needs free text in the picker.
 fn rows<T: Item>(items: &[T], self_gid: &str, state: impl Fn(&T) -> String) -> Vec<TargetRow> {
     items
         .iter()
@@ -272,7 +290,7 @@ mod tests {
 
     use super::{Choice, at_cursor, choices, handle_key, mention, push};
     use crate::app::Overlay;
-    use crate::cmd::{Cmd, Dirty, Effects};
+    use crate::cmd::{Cmd, Dirty, Effects, GidOrRef};
     use crate::keybindings::KeyAction;
     use crate::ui::components::detail_body::{DetailBody, Row};
     use crate::ui::views::DetailCtx;
@@ -326,23 +344,90 @@ mod tests {
     #[test]
     fn a_mention_is_written_to_whichever_side_is_the_merge_request() {
         const MR: &str = "gid://gitlab/MergeRequest/7";
-        const ISSUE: &str = "gid://gitlab/Issue/1";
+        const ISSUE: &str = "gid://gitlab/WorkItem/1";
+        let typed = ItemRef::from_reference("team/infra!7").expect("a full reference");
 
         for (kind, view, picked) in [
-            (ItemKind::Issue, ISSUE, MR),
-            (ItemKind::MergeRequest, MR, ISSUE),
+            (ItemKind::Issue, ISSUE, GidOrRef::Gid(MR.to_string())),
+            (ItemKind::MergeRequest, MR, GidOrRef::Gid(ISSUE.to_string())),
+            (ItemKind::Issue, ISSUE, GidOrRef::Ref(typed.clone())),
         ] {
             let Cmd::MentionInMr {
-                gid,
-                target_gid,
+                mr,
+                target,
                 relation,
-            } = mention(kind, view.to_string(), picked.to_string(), Relation::Closes)
+            } = mention(kind, view.to_string(), picked, Relation::Closes)
             else {
                 panic!("a mention is a mention");
             };
-            assert_eq!(gid, MR, "the merge request is the side written");
-            assert_eq!(target_gid, ISSUE);
+            assert!(
+                matches!(&mr, GidOrRef::Gid(g) if g == MR)
+                    || matches!(&mr, GidOrRef::Ref(r) if *r == typed),
+                "the merge request is the side written: {mr:?}"
+            );
+            assert!(
+                matches!(&target, GidOrRef::Gid(g) if g == ISSUE),
+                "{target:?}"
+            );
             assert_eq!(relation, Relation::Closes);
+        }
+    }
+
+    #[test]
+    fn a_typed_reference_or_url_is_offered_above_the_rows() {
+        use crate::ui::components::picker::PickerAction;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let row = super::TargetRow {
+            label: "team/infra!3  tracked".to_string(),
+            subtitle: String::new(),
+            gid: "gid://gitlab/MergeRequest/3".to_string(),
+        };
+        for (kind, input, accepted) in [
+            (ItemKind::MergeRequest, "team/infra!7", true),
+            (
+                ItemKind::MergeRequest,
+                "https://gitlab.example.com/team/infra/-/merge_requests/7",
+                true,
+            ),
+            (ItemKind::Issue, "team/infra#7", true),
+            (
+                ItemKind::Issue,
+                "https://gitlab.example.com/team/infra/-/issues/7",
+                true,
+            ),
+            (ItemKind::Issue, "team/infra!7", false),
+            (ItemKind::MergeRequest, "!7", false),
+        ] {
+            let rows = vec![super::TargetRow { ..row_clone(&row) }];
+            let Overlay::Picker { mut state, .. } =
+                super::pick_target("x", kind, rows, |_| Cmd::FetchAll)
+            else {
+                panic!("a picker");
+            };
+            for c in input.chars() {
+                state.handle_key(&KeyEvent::from(KeyCode::Char(c)));
+            }
+            assert_eq!(state.free_row().is_some(), accepted, "{kind:?} {input}");
+            if accepted {
+                let PickerAction::Picked(values) =
+                    state.handle_key(&KeyEvent::from(KeyCode::Enter))
+                else {
+                    panic!("{input} picks itself");
+                };
+                assert_eq!(
+                    super::parse_as(&values[0], kind).map(|r| r.iid),
+                    Some("7".to_string())
+                );
+            }
+        }
+    }
+
+    fn row_clone(row: &super::TargetRow) -> super::TargetRow {
+        super::TargetRow {
+            label: row.label.clone(),
+            subtitle: row.subtitle.clone(),
+            gid: row.gid.clone(),
         }
     }
 

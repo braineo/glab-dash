@@ -1,5 +1,13 @@
 use glab_core::domain::{Issue, Iteration, MergeRequest};
-use glab_core::domain::{ItemKind, Relation};
+use glab_core::domain::{ItemKind, ItemRef, Relation};
+
+/// A `Ref` is a typed reference: resolved when the command runs, and not
+/// re-read afterwards, since it is not in the store.
+#[derive(Debug, Clone)]
+pub enum GidOrRef {
+    Gid(String),
+    Ref(ItemRef),
+}
 
 /// Handlers mutate state in place and push these to `self.ui.pending_cmds`;
 /// the event loop drains them through `execute_pending_cmds`, the only place
@@ -61,7 +69,7 @@ pub enum Cmd {
 
     AddLink {
         gid: String,
-        target_gid: String,
+        target: GidOrRef,
         relation: Relation,
     },
     RemoveLink {
@@ -70,8 +78,8 @@ pub enum Cmd {
     },
 
     MentionInMr {
-        gid: String,
-        target_gid: String,
+        mr: GidOrRef,
+        target: GidOrRef,
         relation: Relation,
     },
     SpawnSetStatus {

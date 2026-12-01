@@ -46,18 +46,36 @@ impl ItemRef {
         format!("{}{}{}", self.project, self.kind.sigil(), self.iid)
     }
 
-    pub fn parse(reference: &str) -> Option<Self> {
+    /// A full reference: `group/project#7` or `group/project!7`.
+    pub fn from_reference(reference: &str) -> Option<Self> {
         let (project, iid, kind) = if let Some((project, iid)) = reference.rsplit_once('#') {
             (project, iid, ItemKind::Issue)
         } else {
             let (project, iid) = reference.rsplit_once('!')?;
             (project, iid, ItemKind::MergeRequest)
         };
-        (!project.is_empty() && !iid.is_empty()).then(|| Self {
+        let valid_iid = !iid.is_empty() && iid.bytes().all(|b| b.is_ascii_digit());
+        let valid_project =
+            !project.contains(char::is_whitespace) && !project.split('/').any(str::is_empty);
+        (valid_iid && valid_project).then(|| Self {
             kind,
             project: project.to_string(),
             iid: iid.to_string(),
         })
+    }
+
+    /// An issue, work item or merge request page, or any page beneath one.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let (_, rest) = url.split_once("://")?;
+        let (_, path) = rest.split_once('/')?;
+        let (project, tail) = path.split_once("/-/")?;
+        let (sigil, tail) = match tail.split_once('/')? {
+            ("merge_requests", tail) => ('!', tail),
+            ("issues" | "work_items", tail) => ('#', tail),
+            _ => return None,
+        };
+        let iid = tail.split(['/', '?', '#']).next()?;
+        Self::from_reference(&format!("{project}{sigil}{iid}"))
     }
 }
 
@@ -175,12 +193,51 @@ mod tests {
             ("group/project#123", ItemKind::Issue),
             ("group/sub/project!45", ItemKind::MergeRequest),
         ] {
-            let parsed = ItemRef::parse(reference).expect("a full reference parses");
+            let parsed = ItemRef::from_reference(reference).expect("a full reference parses");
             assert_eq!(parsed.kind, kind);
             assert_eq!(parsed.reference(), reference);
         }
-        assert_eq!(ItemRef::parse("group/project"), None);
-        assert_eq!(ItemRef::parse("#123"), None);
+        assert_eq!(ItemRef::from_reference("group/project"), None);
+        assert_eq!(ItemRef::from_reference("#123"), None);
+    }
+
+    #[test]
+    fn typed_input_takes_a_reference_or_a_url_and_nothing_else() {
+        let parse = |input: &str| {
+            ItemRef::from_url(input.trim()).or_else(|| ItemRef::from_reference(input.trim()))
+        };
+        let mr = Some(ItemRef::merge_request("group/sub/project", "45"));
+        for input in [
+            "group/sub/project!45",
+            "  group/sub/project!45 ",
+            "https://gitlab.example.com/group/sub/project/-/merge_requests/45",
+            "https://gitlab.example.com/group/sub/project/-/merge_requests/45/diffs?view=x",
+            "http://gitlab.example.com/group/sub/project/-/merge_requests/45#note_1",
+        ] {
+            assert_eq!(parse(input), mr, "{input}");
+        }
+        for input in [
+            "g/p#7",
+            "https://gitlab.example.com/g/p/-/issues/7",
+            "https://gitlab.example.com/g/p/-/work_items/7",
+        ] {
+            assert_eq!(parse(input), Some(ItemRef::issue("g/p", "7")), "{input}");
+        }
+        for input in [
+            "",
+            "!45",
+            "group/project!",
+            "group/project!4x",
+            "group project!45",
+            "group//project!45",
+            "https://gitlab.example.com/group/project",
+            "https://gitlab.example.com/group/project/-/pipelines/45",
+            "https://gitlab.example.com/-/merge_requests/45",
+            "https://gitlab.example.com/group/project/-/merge_requests/",
+            "fix the login",
+        ] {
+            assert_eq!(parse(input), None, "{input:?}");
+        }
     }
 
     #[test]

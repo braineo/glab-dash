@@ -2,7 +2,7 @@ use anyhow::Result;
 use glab_api::GitLabClient;
 use glab_core::domain::ItemKind;
 
-use crate::cmd::Cmd;
+use crate::cmd::{Cmd, GidOrRef};
 
 use super::{App, AsyncMsg, FetchState, ViewState};
 
@@ -158,26 +158,35 @@ impl App {
             }
             Cmd::AddLink {
                 gid,
-                target_gid,
+                target,
                 relation,
             } => {
-                self.refresh_related(vec![(ItemKind::Issue, gid)], move |client, gid| async move {
-                    client.add_link(&gid, &target_gid, relation).await
-                });
+                self.refresh_related(
+                    vec![(ItemKind::Issue, gid)],
+                    move |client, gid| async move {
+                        let target = resolve(&client, target).await?;
+                        client.add_link(&gid, &target, relation).await
+                    },
+                );
             }
             // The line lands in the merge request, but the issue's own list is
             // GitLab's reading of that same line, so both sides re-read.
             Cmd::MentionInMr {
-                gid,
-                target_gid,
+                mr,
+                target,
                 relation,
             } => {
-                let reads = vec![
-                    (ItemKind::MergeRequest, gid),
-                    (ItemKind::Issue, target_gid.clone()),
-                ];
-                self.refresh_related(reads, move |client, mr_gid| async move {
-                    client.mention_in_mr(&mr_gid, &target_gid, relation).await
+                let mut reads = Vec::new();
+                if let GidOrRef::Gid(gid) = &mr {
+                    reads.push((ItemKind::MergeRequest, gid.clone()));
+                }
+                if let GidOrRef::Gid(gid) = &target {
+                    reads.push((ItemKind::Issue, gid.clone()));
+                }
+                self.refresh_related(reads, move |client, _| async move {
+                    let mr = resolve(&client, mr).await?;
+                    let target = resolve(&client, target).await?;
+                    client.mention_in_mr(&mr, &target, relation).await
                 });
             }
             Cmd::RemoveLink { gid, target_gid } => {
@@ -228,5 +237,12 @@ impl App {
                 let _ = tx.send(AsyncMsg::RelatedLoaded(result, gid));
             }
         });
+    }
+}
+
+async fn resolve(client: &GitLabClient, item: GidOrRef) -> Result<String> {
+    match item {
+        GidOrRef::Gid(gid) => Ok(gid),
+        GidOrRef::Ref(item) => client.find_gid(&item).await,
     }
 }

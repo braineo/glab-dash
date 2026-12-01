@@ -79,6 +79,29 @@ impl GitLabClient {
         .map(|_| ())
     }
 
+    /// An issue answers with its `WorkItemID`, what the link mutations take.
+    pub async fn find_gid(&self, item: &ItemRef) -> Result<String> {
+        let (op, query, pointer) = match item.kind {
+            ItemKind::Issue => (
+                "workItemGid",
+                WORK_ITEM_GID_QUERY,
+                "/data/namespace/workItem/id",
+            ),
+            ItemKind::MergeRequest => ("mrGid", MR_GID_QUERY, "/data/project/mergeRequest/id"),
+        };
+        let json = self
+            .graphql(
+                op,
+                query,
+                serde_json::json!({ "path": item.project, "iid": item.iid }),
+            )
+            .await?;
+        json.pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .with_context(|| format!("no {}", item.reference()))
+    }
+
     pub async fn unlink(&self, item_gid: &str, target_gid: &str) -> Result<()> {
         let json = self
             .graphql_once(
@@ -192,6 +215,22 @@ const MENTION_QUERY: &str = r"
         }
         workItem(id: $target) {
             reference(full: true)
+        }
+    }
+";
+
+const MR_GID_QUERY: &str = r"
+    query mrGid($path: ID!, $iid: String!) {
+        project(fullPath: $path) {
+            mergeRequest(iid: $iid) { id }
+        }
+    }
+";
+
+const WORK_ITEM_GID_QUERY: &str = r"
+    query workItemGid($path: ID!, $iid: String!) {
+        namespace(fullPath: $path) {
+            workItem(iid: $iid) { id }
         }
     }
 ";
@@ -310,7 +349,7 @@ impl RelatedFields {
         Some(RelatedItem {
             relation,
             gid: self.gid,
-            item: ItemRef::parse(&self.reference)?,
+            item: ItemRef::from_reference(&self.reference)?,
             title: self.title,
             state: normalize_state(&self.state),
             web_url: self.web_url,
