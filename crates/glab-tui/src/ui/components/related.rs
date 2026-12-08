@@ -1,6 +1,5 @@
 use glab_core::domain::{Issue, Item, MergeRequest};
 use glab_core::domain::{ItemKind, ItemRef, RelatedItem, Relation};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::app::Overlay;
@@ -109,13 +108,13 @@ fn row(related: &RelatedItem, reference: &str, ref_width: usize, width: usize) -
     let used = wrap::width(&relation) + wrap::width(&reference) + detail_body::LEAD;
     let title = wrap::truncate(&related.title, width.saturating_sub(used));
 
-    let rail = Span::styled(detail_body::RAIL, Style::default().fg(tint));
+    let rail = Span::styled(detail_body::RAIL, styles::fg(tint));
     detail_body::indented(
         std::slice::from_ref(&rail),
         Line::from(vec![
-            Span::styled(relation, Style::default().fg(tint)),
+            Span::styled(relation, styles::fg(tint)),
             Span::styled(reference, styles::fg(styles::cyan())),
-            Span::styled(title, Style::default().fg(text)),
+            Span::styled(title, styles::fg(text)),
         ]),
     )
 }

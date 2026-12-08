@@ -593,7 +593,7 @@ fn render_iteration_health(
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(border_color))
+                .border_style(styles::fg(border_color))
                 .title(Span::styled(" Iteration Health ", styles::title_style())),
         );
         frame.render_widget(paragraph, area);
@@ -603,7 +603,7 @@ fn render_iteration_health(
     let outer_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_color));
+        .border_style(styles::fg(border_color));
     let inner = outer_block.inner(area);
     frame.render_widget(outer_block, area);
 
@@ -682,7 +682,7 @@ fn render_progress_line(
     ));
     spans.push(Span::styled(" \u{2502} ", styles::fg(styles::border())));
 
-    spans.push(Span::styled(burn_label, Style::default().fg(burn_color)));
+    spans.push(Span::styled(burn_label, styles::fg(burn_color)));
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -731,10 +731,7 @@ fn render_health_tabs(frame: &mut Frame, area: Rect, health: &IterationHealth) {
             } else {
                 styles::text_dim()
             };
-            spans.push(Span::styled(
-                format!(" {count_str} "),
-                Style::default().fg(color),
-            ));
+            spans.push(Span::styled(format!(" {count_str} "), styles::fg(color)));
         }
     }
 
