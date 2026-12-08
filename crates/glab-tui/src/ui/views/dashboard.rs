@@ -1010,14 +1010,12 @@ pub fn compute_health(
 ) -> IterationHealth {
     let current_id = &current_iteration.id;
 
-    let start_date = current_iteration
-        .start_date
-        .as_deref()
-        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
-    let due_date = current_iteration
-        .due_date
-        .as_deref()
-        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    let parse_date = |date: &Option<String>| {
+        date.as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+    };
+    let start_date = parse_date(&current_iteration.start_date);
+    let due_date = parse_date(&current_iteration.due_date);
     let today = Utc::now().date_naive();
 
     let (days_elapsed, days_remaining, days_total) = match (start_date, due_date) {
@@ -1064,58 +1062,41 @@ pub fn compute_health(
         .map(|s| s.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc() + chrono::Duration::days(3));
     let mut unplanned_work = ItemList::<Issue>::default();
     if let Some(threshold) = unplanned_threshold {
-        for (i, item) in issues.iter().enumerate() {
-            if item.in_iteration(current_id)
-                && let Some(added_at) = unplanned_work_cache.get(&item.id)
-                && *added_at > threshold
-            {
-                unplanned_work.indices.push(i);
-            }
-        }
+        let added_at = |i: &usize| unplanned_work_cache.get(&issues[*i].id);
+        unplanned_work.indices = (0..issues.len())
+            .filter(|i| {
+                issues[*i].in_iteration(current_id) && added_at(i).is_some_and(|at| *at > threshold)
+            })
+            .collect();
+        unplanned_work
+            .indices
+            .sort_by_key(|i| std::cmp::Reverse(added_at(i)));
     }
-    unplanned_work.indices.sort_by(|&a, &b| {
-        let added_a = unplanned_work_cache
-            .get(&issues[a].id)
-            .unwrap_or(&issues[a].created_at);
-        let added_b = unplanned_work_cache
-            .get(&issues[b].id)
-            .unwrap_or(&issues[b].created_at);
-        added_b.cmp(added_a)
-    });
 
     // The DB already filtered by closed_at range and excluded the current
     // iteration; what is left is dropping the canceled ones, which are not
     // work that got done.
     let mut shadow_work = ItemList::<Issue>::default();
-    for (i, ti) in shadow_work_cache.iter().enumerate() {
-        if !ti.is_canceled() {
-            shadow_work.indices.push(i);
-        }
-    }
-    shadow_work.indices.sort_by(|&a, &b| {
-        let issue_a = &shadow_work_cache[a];
-        let issue_b = &shadow_work_cache[b];
-        let closed_a = issue_a.closed_at.unwrap_or(issue_a.updated_at);
-        let closed_b = issue_b.closed_at.unwrap_or(issue_b.updated_at);
-        closed_b.cmp(&closed_a)
+    shadow_work.indices = (0..shadow_work_cache.len())
+        .filter(|&i| !shadow_work_cache[i].is_canceled())
+        .collect();
+    shadow_work.indices.sort_by_key(|&i| {
+        let issue = &shadow_work_cache[i];
+        std::cmp::Reverse(issue.closed_at.unwrap_or(issue.updated_at))
     });
 
     let stale_threshold = Utc::now() - chrono::Duration::days(5);
     let mut at_risk = ItemList::<Issue>::default();
-    for (i, item) in issues.iter().enumerate() {
-        if item.in_iteration(current_id)
-            && item.is_active()
-            && item.updated_at < stale_threshold
-            && !item.is_done()
-        {
-            at_risk.indices.push(i);
-        }
-    }
-    at_risk.indices.sort_by(|&a, &b| {
-        let issue_a = &issues[a];
-        let issue_b = &issues[b];
-        issue_a.updated_at.cmp(&issue_b.updated_at)
-    });
+    at_risk.indices = (0..issues.len())
+        .filter(|&i| {
+            let item = &issues[i];
+            item.in_iteration(current_id)
+                && item.is_active()
+                && item.updated_at < stale_threshold
+                && !item.is_done()
+        })
+        .collect();
+    at_risk.indices.sort_by_key(|&i| issues[i].updated_at);
 
     let active_tab = prev_health.map_or(HealthTab::default(), |h| {
         unplanned_work.table_state = h.unplanned_work.table_state;
