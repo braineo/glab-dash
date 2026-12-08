@@ -230,6 +230,31 @@ pub fn render(frame: &mut Frame, area: Rect, state: &ChordState) {
     }
 }
 
+fn label_style(is_active: bool) -> Style {
+    if is_active {
+        styles::overlay_text_style()
+    } else {
+        styles::fg(styles::chord_dim())
+    }
+}
+
+/// Clears and frames a centred popup sized for `width` x `rows` of content
+/// plus the hint line, and returns its inside.
+fn open_popup(frame: &mut Frame, area: Rect, title: &str, width: usize, rows: usize) -> Rect {
+    let popup_width = u16::try_from(width + 4)
+        .unwrap_or(u16::MAX)
+        .min(area.width.saturating_sub(2));
+    let popup_height = u16::try_from(rows + 3)
+        .unwrap_or(u16::MAX)
+        .min(area.height.saturating_sub(2));
+    let popup = centered_rect_abs(popup_width, popup_height, area);
+    frame.render_widget(Clear, popup);
+    let block = styles::overlay_block(title);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    inner
+}
+
 fn render_grid(frame: &mut Frame, area: Rect, state: &ChordState) {
     let max_label_len = state
         .options
@@ -248,19 +273,7 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &ChordState) {
     let cols = (usable_width / item_width).clamp(1, 4);
     let rows = state.options.len().div_ceil(cols);
 
-    let popup_width = u16::try_from(item_width * cols + 4)
-        .unwrap_or(u16::MAX)
-        .min(area.width.saturating_sub(2));
-    let popup_height = u16::try_from(rows + 3)
-        .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(2));
-
-    let popup = centered_rect_abs(popup_width, popup_height, area);
-    frame.render_widget(Clear, popup);
-
-    let block = styles::overlay_block(&state.title);
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = open_popup(frame, area, &state.title, item_width * cols, rows);
 
     let mut lines = Vec::new();
     let typed_len = state.input.len();
@@ -282,18 +295,13 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &ChordState) {
                     let padded = format!("{icon} {label:<w$}", w = max_label_len + 2);
                     spans.push(Span::styled(padded, sty));
                 } else {
-                    let label_style = if is_active {
-                        styles::overlay_text_style()
-                    } else {
-                        styles::fg(styles::chord_dim())
-                    };
                     let prefix = if state.kind == ChordKind::Status {
                         "  "
                     } else {
                         ""
                     };
                     let padded = format!("{prefix}{label:<w$}", w = max_label_len + 2);
-                    spans.push(Span::styled(padded, label_style));
+                    spans.push(Span::styled(padded, label_style(is_active)));
                 }
             }
         }
@@ -316,19 +324,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
         .unwrap_or(6);
     let item_width = state.max_code_len + 1 + max_label_len + 2;
 
-    let popup_width = u16::try_from(item_width + 4)
-        .unwrap_or(u16::MAX)
-        .min(area.width.saturating_sub(2));
-    let popup_height = u16::try_from(state.options.len() + 3)
-        .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(2));
-
-    let popup = centered_rect_abs(popup_width, popup_height, area);
-    frame.render_widget(Clear, popup);
-
-    let block = styles::overlay_block(&state.title);
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = open_popup(frame, area, &state.title, item_width, state.options.len());
 
     let mut lines = Vec::new();
     let typed_len = state.input.len();
@@ -356,12 +352,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
         render_code(&mut spans, code, state.max_code_len, typed_len, is_active);
         spans.push(Span::raw(" "));
 
-        let label_style = if is_active {
-            styles::overlay_text_style()
-        } else {
-            styles::fg(styles::chord_dim())
-        };
-        spans.push(Span::styled(label.clone(), label_style));
+        spans.push(Span::styled(label.clone(), label_style(is_active)));
         lines.push(Line::from(spans));
     }
 
