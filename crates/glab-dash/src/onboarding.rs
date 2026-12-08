@@ -241,25 +241,17 @@ async fn fetch_current_user(client: &GitLabClient) -> Result<String> {
 }
 
 fn prompt_with_default(prompt: &str, default: &str) -> Result<String> {
-    print!("  {prompt} [{default}]: ");
-    io::stdout().flush()?;
-    let mut input = String::new();
-    io::stdin().lock().read_line(&mut input)?;
-    let input = input.trim();
-    if input.is_empty() {
-        Ok(default.to_string())
+    let input = prompt_optional(&format!("{prompt} [{default}]"))?;
+    Ok(if input.is_empty() {
+        default.to_string()
     } else {
-        Ok(input.to_string())
-    }
+        input
+    })
 }
 
 fn prompt_required(prompt: &str) -> Result<String> {
     loop {
-        print!("  {prompt}: ");
-        io::stdout().flush()?;
-        let mut input = String::new();
-        io::stdin().lock().read_line(&mut input)?;
-        let input = input.trim().to_string();
+        let input = prompt_optional(prompt)?;
         if !input.is_empty() {
             return Ok(input);
         }
