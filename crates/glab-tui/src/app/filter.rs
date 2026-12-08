@@ -17,27 +17,19 @@ impl App {
         }
     }
 
-    pub(super) fn active_filter(&self) -> &UserFilter {
+    fn list_kind(&self) -> &'static str {
         match self.ui.view {
-            View::IssueList | View::IssueDetail => &self.ui.views.issue_list.filter,
-            View::MrList | View::MrDetail => &self.ui.views.mr_list.filter,
-            View::Planning => {
-                let col = self.ui.views.planning.focused_column;
-                &self.ui.views.planning.columns[col].filter
-            }
-            View::Dashboard => &self.ui.views.board.filter,
+            View::IssueList | View::IssueDetail | View::Planning | View::Dashboard => "issue",
+            View::MrList | View::MrDetail => "merge_request",
         }
     }
 
     pub(super) fn action_sort_by_field(&mut self) {
-        let kind = match self.ui.view {
-            View::IssueList | View::IssueDetail | View::Planning | View::Dashboard => "issue",
-            View::MrList | View::MrDetail => "merge_request",
-        };
+        let kind = self.list_kind();
 
         let mut labels = Vec::new();
 
-        let has_sort = !self.active_filter().sort_specs.is_empty();
+        let has_sort = !self.active_filter_mut().sort_specs.is_empty();
         if has_sort {
             labels.push("⊘ Clear sort".to_string());
         }
@@ -86,16 +78,10 @@ impl App {
         };
 
         let labels = vec!["↓ Descending".to_string(), "↑ Ascending".to_string()];
-        let field_name_clone = field_name.clone();
-        let label_scope_clone = label_scope.clone();
         self.ui.overlay = Overlay::Chord {
             state: chord_popup::ChordState::new_for_names(&format!("Sort {value}"), labels),
             on_complete: Box::new(move |value, app| {
-                app.handle_sort_direction_chosen(
-                    &field_name_clone,
-                    label_scope_clone.as_deref(),
-                    &value,
-                );
+                app.handle_sort_direction_chosen(&field_name, label_scope.as_deref(), &value);
             }),
         };
     }
@@ -151,16 +137,14 @@ impl App {
     }
 
     pub(super) fn action_show_filter_menu(&mut self) {
-        let kind = match self.ui.view {
-            View::IssueList | View::IssueDetail | View::Planning | View::Dashboard => "issue",
-            View::MrList | View::MrDetail => "merge_request",
-        };
+        let kind = self.list_kind();
 
         let mut labels = Vec::new();
 
         labels.push(format!("{}Builder", chord_popup::HEADER));
 
-        let conditions = &self.active_filter().conditions;
+        let conditions = self.active_filter_mut().conditions.clone();
+        let conditions = &conditions;
         for cond in conditions {
             labels.push(format!("✕ {}", cond.display()));
         }
@@ -229,42 +213,30 @@ impl App {
         let Some(field) = Field::from_str(value) else {
             return;
         };
-        let labels: Vec<String> = Op::all()
+        let ops: Vec<(String, Op)> = Op::all()
             .iter()
             .map(|o| {
-                format!(
-                    "{} ({})",
-                    match o {
-                        Op::Eq => "equals",
-                        Op::Neq => "not equals",
-                        Op::Contains => "contains",
-                        Op::NotContains => "not contains",
-                    },
-                    o.symbol()
-                )
+                let name = match o {
+                    Op::Eq => "equals",
+                    Op::Neq => "not equals",
+                    Op::Contains => "contains",
+                    Op::NotContains => "not contains",
+                };
+                (format!("{name} ({})", o.symbol()), o.clone())
             })
             .collect();
+        let labels = ops.iter().map(|(label, _)| label.clone()).collect();
         self.ui.overlay = Overlay::Chord {
             state: chord_popup::ChordState::new_for_names(&format!("{value}:"), labels),
             on_complete: Box::new(move |value, app| {
-                app.handle_filter_op_chosen(field, &value);
+                if let Some((_, op)) = ops.into_iter().find(|(label, _)| *label == value) {
+                    app.handle_filter_op_chosen(field, op);
+                }
             }),
         };
     }
 
-    pub(super) fn handle_filter_op_chosen(&mut self, field: Field, value: &str) {
-        let op = if value.starts_with("equals") {
-            Op::Eq
-        } else if value.starts_with("not equals") {
-            Op::Neq
-        } else if value.starts_with("not contains") {
-            Op::NotContains
-        } else if value.starts_with("contains") {
-            Op::Contains
-        } else {
-            return;
-        };
-
+    fn handle_filter_op_chosen(&mut self, field: Field, op: Op) {
         let suggestions = self.get_filter_suggestions(&field);
         let free_text = suggestions.is_empty() || matches!(op, Op::Contains | Op::NotContains);
         let title = format!("{} {}", field.name(), op.symbol());
