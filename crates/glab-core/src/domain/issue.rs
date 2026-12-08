@@ -176,10 +176,8 @@ impl Item for Issue {
 pub struct WorkItemStatus {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub position: Option<i32>,
     /// GitLab's own spelling: "active", "done", "canceled".
-    #[serde(default)]
     pub category: Option<String>,
 }
 

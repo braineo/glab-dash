@@ -55,10 +55,6 @@ pub struct MergeRequest {
 }
 
 impl MergeRequest {
-    pub fn is_merged(&self) -> bool {
-        self.state == "merged"
-    }
-
     pub fn unresolved_threads(&self) -> u64 {
         self.resolvable_discussions_count
             .unwrap_or(0)
