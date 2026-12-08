@@ -81,7 +81,7 @@ impl App {
                     self.fetch_all();
                 }
             }
-            Cmd::FetchHealthData => self.maybe_fetch_health_data(),
+            Cmd::FetchHealthData => self.fetch_unplanned_work_data(),
 
             Cmd::SpawnCloseIssue { issue_id } => self.spawn_issue_state(issue_id, "CLOSE"),
             Cmd::SpawnReopenIssue { issue_id } => self.spawn_issue_state(issue_id, "REOPEN"),

@@ -180,7 +180,7 @@ pub struct UiState {
     pub loading: bool,
     pub error: Option<String>,
     pub last_fetched_at: Option<u64>,
-    pub fetch_started_at: Option<u64>,
+    pub fetch_started_at: Option<std::time::Instant>,
     /// Promoted to `last_fetched_at` only when every leg succeeds.
     pub fetch_pending_at: Option<u64>,
     pub fetch_legs_left: u8,
