@@ -212,11 +212,11 @@ fn test_format_age_minutes() {
 }
 
 fn cond() -> FilterCondition {
-    FilterCondition {
-        field: glab_core::filter::Field::Label,
-        op: glab_core::filter::Op::Eq,
-        value: "x".to_string(),
-    }
+    FilterCondition::new(
+        glab_core::filter::Field::Label,
+        glab_core::filter::Op::Eq,
+        "x",
+    )
 }
 
 #[test]

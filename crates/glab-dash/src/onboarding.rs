@@ -181,14 +181,6 @@ pub fn generate_toml(config: &Config) -> String {
     toml::to_string_pretty(config).expect("Config should be serializable to TOML")
 }
 
-fn condition(field: Field, op: Op, value: &str) -> FilterCondition {
-    FilterCondition {
-        field,
-        op,
-        value: value.to_string(),
-    }
-}
-
 fn preset(name: &str, kind: &str, conditions: Vec<FilterCondition>) -> FilterPreset {
     FilterPreset {
         name: name.to_string(),
@@ -203,38 +195,38 @@ pub fn default_filter_presets() -> Vec<FilterPreset> {
             "My open issues",
             "issue",
             vec![
-                condition(Field::Assignee, Op::Eq, "$me"),
-                condition(Field::State, Op::Eq, "opened"),
+                FilterCondition::new(Field::Assignee, Op::Eq, "$me"),
+                FilterCondition::new(Field::State, Op::Eq, "opened"),
             ],
         ),
         preset(
             "Unassigned issues",
             "issue",
-            vec![condition(Field::Assignee, Op::Eq, "none")],
+            vec![FilterCondition::new(Field::Assignee, Op::Eq, "none")],
         ),
         preset(
             "My open MRs",
             "merge_request",
             vec![
-                condition(Field::Author, Op::Eq, "$me"),
-                condition(Field::State, Op::Eq, "opened"),
+                FilterCondition::new(Field::Author, Op::Eq, "$me"),
+                FilterCondition::new(Field::State, Op::Eq, "opened"),
             ],
         ),
         preset(
             "Needs my review",
             "merge_request",
             vec![
-                condition(Field::Reviewer, Op::Contains, "$me"),
-                condition(Field::Draft, Op::Eq, "false"),
-                condition(Field::ApprovedBy, Op::NotContains, "$me"),
+                FilterCondition::new(Field::Reviewer, Op::Contains, "$me"),
+                FilterCondition::new(Field::Draft, Op::Eq, "false"),
+                FilterCondition::new(Field::ApprovedBy, Op::NotContains, "$me"),
             ],
         ),
         preset(
             "Ready to merge",
             "merge_request",
             vec![
-                condition(Field::Draft, Op::Eq, "false"),
-                condition(Field::State, Op::Eq, "opened"),
+                FilterCondition::new(Field::Draft, Op::Eq, "false"),
+                FilterCondition::new(Field::State, Op::Eq, "opened"),
             ],
         ),
     ]

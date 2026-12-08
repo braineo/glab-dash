@@ -26,11 +26,7 @@ fn test_generate_toml_roundtrip() {
         filters: vec![glab_config::FilterPreset {
             name: "My issues".to_string(),
             kind: "issue".to_string(),
-            conditions: vec![FilterCondition {
-                field: Field::Assignee,
-                op: Op::Eq,
-                value: "$me".to_string(),
-            }],
+            conditions: vec![FilterCondition::new(Field::Assignee, Op::Eq, "$me")],
         }],
         sort_presets: Vec::new(),
         label_sort_orders: LabelOrders::default(),
