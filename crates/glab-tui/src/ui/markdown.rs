@@ -44,7 +44,7 @@ struct InlineCtx {
 
 impl InlineCtx {
     fn style(&self) -> Style {
-        let mut s = Style::default().fg(styles::text());
+        let mut s = styles::fg(styles::text());
         if self.code {
             s = s.fg(styles::orange()).bg(styles::code_bg());
         }
@@ -87,12 +87,7 @@ fn render_node<'a>(
             lines.extend(wrap::hanging(
                 &[
                     Span::raw(indent.to_string()),
-                    Span::styled(
-                        format!("{prefix} "),
-                        Style::default()
-                            .fg(styles::magenta())
-                            .add_modifier(Modifier::BOLD),
-                    ),
+                    Span::styled(format!("{prefix} "), styles::bold(styles::magenta())),
                 ],
                 &body,
                 width,
@@ -107,19 +102,16 @@ fn render_node<'a>(
             if cb.info.is_empty() {
                 lines.push(Line::from(vec![
                     Span::raw(indent.to_string()),
-                    Span::styled("╭───", Style::default().fg(styles::border())),
+                    Span::styled("╭───", styles::fg(styles::border())),
                 ]));
             } else {
                 lines.push(Line::from(vec![
                     Span::raw(indent.to_string()),
-                    Span::styled(
-                        format!("╭─ {} ", cb.info),
-                        Style::default().fg(styles::border()),
-                    ),
+                    Span::styled(format!("╭─ {} ", cb.info), styles::fg(styles::border())),
                 ]));
             }
             let body = cb.literal.trim_end();
-            let rail = Span::styled("│ ", Style::default().fg(styles::border()));
+            let rail = Span::styled("│ ", styles::fg(styles::border()));
             match highlight::code_lines(&cb.info, body, styles::theme_name(), panel) {
                 Some(rows) => {
                     for row in rows {
@@ -134,17 +126,14 @@ fn render_node<'a>(
                         lines.push(Line::from(vec![
                             Span::raw(indent.to_string()),
                             rail.clone(),
-                            Span::styled(
-                                expanded,
-                                Style::default().fg(styles::orange()).bg(code_bg),
-                            ),
+                            Span::styled(expanded, styles::fg(styles::orange()).bg(code_bg)),
                         ]));
                     }
                 }
             }
             lines.push(Line::from(vec![
                 Span::raw(indent.to_string()),
-                Span::styled("╰───", Style::default().fg(styles::border())),
+                Span::styled("╰───", styles::fg(styles::border())),
             ]));
             lines.push(Line::from(""));
         }
@@ -168,12 +157,12 @@ fn render_node<'a>(
                 .unwrap_or_else(|| alert.alert_type.default_title().to_string());
             render_quote(node, lines, indent, ctx, width, Some(title));
         }
-        NodeValue::ThematicBreak => {
+        NodeValue::ThematicBreak(_) => {
             lines.push(Line::from(vec![
                 Span::raw(indent.to_string()),
                 Span::styled(
                     "────────────────────────────────",
-                    Style::default().fg(styles::border()),
+                    styles::fg(styles::border()),
                 ),
             ]));
             lines.push(Line::from(""));
@@ -188,7 +177,7 @@ fn render_node<'a>(
                     &[Span::raw(indent.to_string())],
                     &[Span::styled(
                         line.to_string(),
-                        Style::default().fg(styles::text_dim()),
+                        styles::fg(styles::text_dim()),
                     )],
                     width,
                 ));
@@ -229,12 +218,7 @@ fn render_quote<'a>(
     for line in sub_lines {
         let mut spans = vec![
             Span::raw(indent.to_string()),
-            Span::styled(
-                bar,
-                Style::default()
-                    .fg(styles::border_active())
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(bar, styles::bold(styles::border_active())),
         ];
         for span in line.spans {
             spans.push(Span::styled(
@@ -270,9 +254,9 @@ fn render_list_item<'a>(
                 format!("{indent}{bullet}○ ")
             };
             let s = if checked {
-                Style::default().fg(styles::green())
+                styles::fg(styles::green())
             } else {
-                Style::default().fg(styles::text_dim())
+                styles::fg(styles::text_dim())
             };
             let _ = children.next();
             (p, s)
@@ -280,16 +264,13 @@ fn render_list_item<'a>(
             (
                 format!("{indent}{bullet}"),
                 match list_type {
-                    ListType::Bullet => Style::default().fg(styles::cyan()),
-                    ListType::Ordered => Style::default().fg(styles::blue()),
+                    ListType::Bullet => styles::fg(styles::cyan()),
+                    ListType::Ordered => styles::fg(styles::blue()),
                 },
             )
         }
     } else {
-        (
-            format!("{indent}{bullet}"),
-            Style::default().fg(styles::cyan()),
-        )
+        (format!("{indent}{bullet}"), styles::fg(styles::cyan()))
     };
 
     let sub_indent = format!("{indent}    ");
@@ -329,29 +310,16 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
         NodeValue::ShortCode(short) => {
             spans.push(Span::styled(short.emoji.clone(), ctx.style()));
         }
-        NodeValue::Emph => {
-            let prev = ctx.italic;
-            ctx.italic = true;
-            for child in node.children() {
-                collect_inline(child, spans, ctx);
+        value @ (NodeValue::Emph(_) | NodeValue::Strong(_) | NodeValue::Strikethrough(_)) => {
+            let mut c = ctx.clone();
+            match value {
+                NodeValue::Emph(_) => c.italic = true,
+                NodeValue::Strong(_) => c.bold = true,
+                _ => c.strikethrough = true,
             }
-            ctx.italic = prev;
-        }
-        NodeValue::Strong => {
-            let prev = ctx.bold;
-            ctx.bold = true;
             for child in node.children() {
-                collect_inline(child, spans, ctx);
+                collect_inline(child, spans, &mut c);
             }
-            ctx.bold = prev;
-        }
-        NodeValue::Strikethrough => {
-            let prev = ctx.strikethrough;
-            ctx.strikethrough = true;
-            for child in node.children() {
-                collect_inline(child, spans, ctx);
-            }
-            ctx.strikethrough = prev;
         }
         NodeValue::Link(link) => {
             let mut text_spans = Vec::new();
@@ -359,23 +327,14 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
                 collect_inline(child, &mut text_spans, ctx);
             }
             let text: String = text_spans.iter().map(|s| s.content.as_ref()).collect();
+            let link_style = styles::fg(styles::blue()).add_modifier(Modifier::UNDERLINED);
             if text == link.url || text.is_empty() {
-                spans.push(Span::styled(
-                    link.url.clone(),
-                    Style::default()
-                        .fg(styles::blue())
-                        .add_modifier(Modifier::UNDERLINED),
-                ));
+                spans.push(Span::styled(link.url.clone(), link_style));
             } else {
-                spans.push(Span::styled(
-                    text,
-                    Style::default()
-                        .fg(styles::blue())
-                        .add_modifier(Modifier::UNDERLINED),
-                ));
+                spans.push(Span::styled(text, link_style));
                 spans.push(Span::styled(
                     format!(" ({})", link.url),
-                    Style::default().fg(styles::text_dim()),
+                    styles::fg(styles::text_dim()),
                 ));
             }
         }
@@ -392,19 +351,14 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
             };
             spans.push(Span::styled(
                 format!("[{label}]"),
-                Style::default()
-                    .fg(styles::text_dim())
-                    .add_modifier(Modifier::ITALIC),
+                styles::fg(styles::text_dim()).add_modifier(Modifier::ITALIC),
             ));
         }
         NodeValue::SoftBreak | NodeValue::LineBreak => {
             spans.push(Span::raw(" "));
         }
         NodeValue::HtmlInline(html) => {
-            spans.push(Span::styled(
-                html.clone(),
-                Style::default().fg(styles::text_dim()),
-            ));
+            spans.push(Span::styled(html.clone(), styles::fg(styles::text_dim())));
         }
         _ => {
             for child in node.children() {
@@ -424,11 +378,10 @@ fn render_table<'a>(
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut is_header = Vec::new();
     for row_node in node.children() {
-        if let NodeValue::TableRow(header) = &row_node.data.borrow().value {
-            is_header.push(*header);
-        } else {
-            is_header.push(false);
-        }
+        is_header.push(matches!(
+            &row_node.data.borrow().value,
+            NodeValue::TableRow(row) if row.header
+        ));
         let mut row = Vec::new();
         for cell_node in row_node.children() {
             let mut spans = Vec::new();
@@ -468,15 +421,13 @@ fn render_table<'a>(
             let cell = wrap::truncate(cell, w);
             let pad = " ".repeat(w.saturating_sub(wrap::width(&cell)));
             let style = if is_header.get(row_idx) == Some(&true) {
-                Style::default()
-                    .fg(styles::blue())
-                    .add_modifier(Modifier::BOLD)
+                styles::bold(styles::blue())
             } else {
-                Style::default().fg(styles::text())
+                styles::fg(styles::text())
             };
             spans.push(Span::styled(format!("{cell}{pad}"), style));
             if i + 1 < row.len() {
-                spans.push(Span::styled(" │ ", Style::default().fg(styles::border())));
+                spans.push(Span::styled(" │ ", styles::fg(styles::border())));
             }
         }
         lines.push(Line::from(spans));
@@ -489,7 +440,7 @@ fn render_table<'a>(
                 .join("─┼─");
             lines.push(Line::from(vec![
                 Span::raw(format!("{indent}  ")),
-                Span::styled(sep, Style::default().fg(styles::border())),
+                Span::styled(sep, styles::fg(styles::border())),
             ]));
         }
     }
