@@ -77,11 +77,9 @@ pub struct IterationHealth {
     pub days_remaining: i64,
     pub days_total: i64,
     pub burn_rate: BurnRate,
-    // Indices into `App::data.issues`, or into `shadow_work_cache` for
-    // `shadow_work`.
-    pub unplanned_work: ItemList<Issue>,
-    pub shadow_work: ItemList<Issue>,
-    pub at_risk: ItemList<Issue>,
+    /// One per `HealthTab`, in its order.  Indices into `App::data.issues`,
+    /// or into `shadow_work_cache` for the shadow work tab.
+    pub lists: [ItemList<Issue>; 3],
     pub unplanned_work_loading: bool,
     pub active_tab: HealthTab,
 }
@@ -92,19 +90,11 @@ impl IterationHealth {
     }
 
     pub fn active_list(&self) -> &ItemList<Issue> {
-        match self.active_tab {
-            HealthTab::UnplannedWork => &self.unplanned_work,
-            HealthTab::ShadowWork => &self.shadow_work,
-            HealthTab::AtRisk => &self.at_risk,
-        }
+        &self.lists[self.active_tab as usize]
     }
 
     pub fn active_list_mut(&mut self) -> &mut ItemList<Issue> {
-        match self.active_tab {
-            HealthTab::UnplannedWork => &mut self.unplanned_work,
-            HealthTab::ShadowWork => &mut self.shadow_work,
-            HealthTab::AtRisk => &mut self.at_risk,
-        }
+        &mut self.lists[self.active_tab as usize]
     }
 
     pub fn active_tab_loading(&self) -> bool {
@@ -120,11 +110,10 @@ impl IterationHealth {
         issues: &'a [Issue],
         shadow_work_cache: &'a [Issue],
     ) -> Option<&'a Issue> {
-        match self.active_tab {
-            HealthTab::UnplannedWork => self.unplanned_work.selected_item(issues),
-            HealthTab::ShadowWork => self.shadow_work.selected_item(shadow_work_cache),
-            HealthTab::AtRisk => self.at_risk.selected_item(issues),
-        }
+        self.active_list().selected_item(match self.active_tab {
+            HealthTab::ShadowWork => shadow_work_cache,
+            HealthTab::UnplannedWork | HealthTab::AtRisk => issues,
+        })
     }
 }
 
@@ -689,25 +678,19 @@ fn render_progress_line(
 
 fn render_health_tabs(frame: &mut Frame, area: Rect, health: &IterationHealth) {
     let tabs = [
+        (HealthTab::UnplannedWork, "Unplanned"),
+        (HealthTab::ShadowWork, "Shadow Work"),
+        (HealthTab::AtRisk, "At Risk"),
+    ]
+    .map(|(tab, label)| {
+        let loading = tab == HealthTab::UnplannedWork && health.unplanned_work_loading;
         (
-            HealthTab::UnplannedWork,
-            "Unplanned",
-            health.unplanned_work.indices.len(),
-            health.unplanned_work_loading,
-        ),
-        (
-            HealthTab::ShadowWork,
-            "Shadow Work",
-            health.shadow_work.indices.len(),
-            false,
-        ),
-        (
-            HealthTab::AtRisk,
-            "At Risk",
-            health.at_risk.indices.len(),
-            false,
-        ),
-    ];
+            tab,
+            label,
+            health.lists[tab as usize].indices.len(),
+            loading,
+        )
+    });
 
     let mut spans = vec![Span::raw(" ")];
     for (i, (tab, label, count, loading)) in tabs.iter().enumerate() {
@@ -1095,15 +1078,14 @@ pub fn compute_health(
         .collect();
     at_risk.indices.sort_by_key(|&i| issues[i].updated_at);
 
-    let active_tab = prev_health.map_or(HealthTab::default(), |h| {
-        unplanned_work.table_state = h.unplanned_work.table_state;
-        shadow_work.table_state = h.shadow_work.table_state;
-        at_risk.table_state = h.at_risk.table_state;
-        h.active_tab
-    });
-    unplanned_work.clamp_selection();
-    shadow_work.clamp_selection();
-    at_risk.clamp_selection();
+    let mut lists = [unplanned_work, shadow_work, at_risk];
+    for (i, list) in lists.iter_mut().enumerate() {
+        if let Some(h) = prev_health {
+            list.table_state = h.lists[i].table_state;
+        }
+        list.clamp_selection();
+    }
+    let active_tab = prev_health.map_or(HealthTab::default(), |h| h.active_tab);
 
     IterationHealth {
         total_issues,
@@ -1112,9 +1094,7 @@ pub fn compute_health(
         days_remaining,
         days_total,
         burn_rate,
-        unplanned_work,
-        shadow_work,
-        at_risk,
+        lists,
         unplanned_work_loading,
         active_tab,
     }
