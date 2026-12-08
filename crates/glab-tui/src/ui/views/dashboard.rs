@@ -398,15 +398,12 @@ fn render_iteration_board(
         ))
     });
 
-    let outer_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(if board.filter.is_searching() {
-            styles::fg(styles::cyan())
-        } else {
-            styles::fg(styles::border())
-        })
-        .title(title_line);
+    let outer_block = styles::frame(if board.filter.is_searching() {
+        styles::cyan()
+    } else {
+        styles::border()
+    })
+    .title(title_line);
 
     let inner = outer_block.inner(area);
     frame.render_widget(outer_block, area);
@@ -579,20 +576,14 @@ fn render_iteration_health(
             styles::help_desc_style(),
         )))
         .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(styles::fg(border_color))
+            styles::frame(border_color)
                 .title(Span::styled(" Iteration Health ", styles::title_style())),
         );
         frame.render_widget(paragraph, area);
         return;
     };
 
-    let outer_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(styles::fg(border_color));
+    let outer_block = styles::frame(border_color);
     let inner = outer_block.inner(area);
     frame.render_widget(outer_block, area);
 

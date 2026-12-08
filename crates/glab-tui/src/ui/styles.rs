@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders};
+use ratatui::widgets::{Block, BorderType};
 use syntect::highlighting::Highlighter;
 use syntect::parsing::ScopeStack;
 
@@ -377,22 +377,22 @@ pub const ICON_CHECK: &str = "✓";
 pub const ICON_UNCHECK: &str = "○";
 pub const ICON_LOADING: &str = "⟳";
 
-pub fn block(title: &str) -> Block<'_> {
-    Block::default()
-        .borders(Borders::ALL)
+/// A rounded border in `color`, the frame every panel and popup shares.
+pub fn frame(color: Color) -> Block<'static> {
+    Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border()))
-        .title(format!(" {title} "))
-        .title_style(Style::default().fg(cyan()).add_modifier(Modifier::BOLD))
+        .border_style(fg(color))
 }
 
-pub fn overlay_block(title: &str) -> Block<'_> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_active()))
+pub fn block(title: &str) -> Block<'static> {
+    frame(border())
         .title(format!(" {title} "))
-        .title_style(Style::default().fg(cyan()).add_modifier(Modifier::BOLD))
+        .title_style(bold(cyan()))
+}
+
+pub fn overlay_block(title: &str) -> Block<'static> {
+    block(title)
+        .border_style(fg(border_active()))
         .style(Style::default().bg(overlay()))
 }
 

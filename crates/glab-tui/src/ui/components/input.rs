@@ -277,13 +277,7 @@ fn apply_style(textarea: &mut TextArea<'_>) {
 
 pub fn render(frame: &mut Frame, area: Rect, input: &mut CommentInput, title: &str) {
     let title = input.isearch_prompt().unwrap_or_else(|| title.to_string());
-    let block = ratatui::widgets::Block::default()
-        .borders(ratatui::widgets::Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(styles::fg(styles::border_active()))
-        .title(format!(" {title} "))
-        .title_style(styles::bold(styles::cyan()))
-        .style(ratatui::style::Style::default().bg(styles::overlay()));
+    let block = styles::overlay_block(&title);
     input.textarea.set_block(block);
     frame.render_widget(&input.textarea, area);
 }

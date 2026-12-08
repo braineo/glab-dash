@@ -418,11 +418,7 @@ pub fn search_block<'a>(label: &'a str, filter: &'a UserFilter) -> Block<'a> {
             Span::styled("Esc", styles::bold(styles::yellow())),
             Span::styled(":cancel ", styles::fg(styles::text_dim())),
         ]);
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(styles::fg(styles::cyan()))
-            .title(title_line)
+        styles::frame(styles::cyan()).title(title_line)
     } else if filter.has_query() {
         let title_line = Line::from(vec![
             Span::styled(format!(" {label} /"), styles::bold(styles::cyan())),
@@ -432,11 +428,7 @@ pub fn search_block<'a>(label: &'a str, filter: &'a UserFilter) -> Block<'a> {
             ),
             Span::styled(" ", Style::default()),
         ]);
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(styles::fg(styles::border()))
-            .title(title_line)
+        styles::frame(styles::border()).title(title_line)
     } else {
         styles::block(label)
     }
