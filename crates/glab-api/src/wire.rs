@@ -120,21 +120,11 @@ impl From<WorkItem> for Issue {
             if let Some(l) = widget.labels {
                 labels = l.nodes.into_iter().map(|l| l.title).collect();
             }
-            if let Some(m) = widget.milestone {
-                milestone = Some(m);
-            }
-            if let Some(s) = widget.status {
-                status = Some(s);
-            }
-            if let Some(d) = widget.description {
-                description = Some(d);
-            }
-            if let Some(i) = widget.iteration {
-                iteration = Some(i);
-            }
-            if let Some(w) = widget.weight {
-                weight = Some(w);
-            }
+            milestone = widget.milestone.or(milestone);
+            status = widget.status.or(status);
+            description = widget.description.or(description);
+            iteration = widget.iteration.or(iteration);
+            weight = widget.weight.or(weight);
         }
 
         Issue {
