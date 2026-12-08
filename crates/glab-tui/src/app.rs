@@ -207,6 +207,12 @@ pub(super) fn issue_by_id<'a>(data: &'a AppData, id: &str) -> Option<&'a Issue> 
         .find(|i| i.id == id)
 }
 
+impl AppData {
+    pub fn related_of(&self, gid: &str) -> &[RelatedItem] {
+        self.related_by_gid.get(gid).map_or(&[], Vec::as_slice)
+    }
+}
+
 pub(super) fn mr_position(data: &AppData, project: &str, iid: &str) -> Option<usize> {
     data.mrs
         .iter()

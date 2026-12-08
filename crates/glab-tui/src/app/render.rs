@@ -67,11 +67,7 @@ impl App {
             }
             View::IssueDetail => {
                 if let Some(item) = self.current_detail_issue().cloned() {
-                    let related = self
-                        .data
-                        .related_by_gid
-                        .get(item.gid())
-                        .map_or(&[][..], Vec::as_slice);
+                    let related = self.data.related_of(item.gid());
                     issue_detail::render(
                         frame,
                         chunks[1],
@@ -93,11 +89,7 @@ impl App {
             }
             View::MrDetail => {
                 if let Some(item) = self.current_detail_mr().cloned() {
-                    let related = self
-                        .data
-                        .related_by_gid
-                        .get(item.gid())
-                        .map_or(&[][..], Vec::as_slice);
+                    let related = self.data.related_of(item.gid());
                     mr_detail::render(
                         frame,
                         chunks[1],
