@@ -265,30 +265,14 @@ fn apply_style(textarea: &mut TextArea<'_>) {
     textarea.set_wrap_mode(WrapMode::Word);
     textarea.set_undo_coalescing(true);
     textarea.set_placeholder_text("C-⏎ submit · C-s search · C-space mark · M-w copy");
-    textarea.set_placeholder_style(
-        ratatui::style::Style::default()
-            .fg(styles::overlay_text_dim())
-            .bg(styles::overlay()),
-    );
+    textarea.set_placeholder_style(styles::fg(styles::overlay_text_dim()).bg(styles::overlay()));
 
     let text_style = styles::overlay_text_style().bg(styles::overlay());
     textarea.set_style(text_style);
     textarea.set_cursor_line_style(text_style);
-    textarea.set_selection_style(
-        ratatui::style::Style::default()
-            .fg(styles::text_bright())
-            .bg(styles::highlight()),
-    );
-    textarea.set_search_style(
-        ratatui::style::Style::default()
-            .fg(styles::overlay())
-            .bg(styles::cyan()),
-    );
-    textarea.set_cursor_style(
-        ratatui::style::Style::default()
-            .fg(styles::overlay())
-            .bg(styles::overlay_text()),
-    );
+    textarea.set_selection_style(styles::fg(styles::text_bright()).bg(styles::highlight()));
+    textarea.set_search_style(styles::fg(styles::overlay()).bg(styles::cyan()));
+    textarea.set_cursor_style(styles::fg(styles::overlay()).bg(styles::overlay_text()));
 }
 
 pub fn render(frame: &mut Frame, area: Rect, input: &mut CommentInput, title: &str) {
@@ -296,13 +280,9 @@ pub fn render(frame: &mut Frame, area: Rect, input: &mut CommentInput, title: &s
     let block = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(ratatui::style::Style::default().fg(styles::border_active()))
+        .border_style(styles::fg(styles::border_active()))
         .title(format!(" {title} "))
-        .title_style(
-            ratatui::style::Style::default()
-                .fg(styles::cyan())
-                .add_modifier(ratatui::style::Modifier::BOLD),
-        )
+        .title_style(styles::bold(styles::cyan()))
         .style(ratatui::style::Style::default().bg(styles::overlay()));
     input.textarea.set_block(block);
     frame.render_widget(&input.textarea, area);

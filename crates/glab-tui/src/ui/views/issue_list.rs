@@ -1,13 +1,12 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
-use crate::ui::views::list_model::{self, FilterBarAction, ItemList, UserFilter};
+use crate::ui::views::list_model::{self, ItemList, UserFilter};
 use crate::ui::{components, styles};
 use glab_core::domain::{Issue, Item};
 use glab_core::filter::matches_issue;
@@ -29,46 +28,7 @@ impl IssueListState {
         action: Option<KeyAction>,
         fx: &mut Effects,
     ) -> EventResult {
-        if self.filter.bar_focused {
-            match self.filter.handle_bar_key(key) {
-                FilterBarAction::Deleted => {
-                    fx.dirty.view_state = true;
-                    fx.cmds.push(Cmd::PersistViewState);
-                }
-                FilterBarAction::Unfocused | FilterBarAction::Consumed => {}
-            }
-            return EventResult::Consumed;
-        }
-
-        if self.filter.is_searching() {
-            let is_exit = matches!(key.code, KeyCode::Enter | KeyCode::Esc);
-            if self.filter.handle_fuzzy_input(key) == Some(true) {
-                fx.dirty.view_state = true;
-            }
-            if is_exit {
-                fx.cmds.push(Cmd::PersistViewState);
-            }
-            fx.dirty.selection = true;
-            return EventResult::Consumed;
-        }
-
-        let Some(action) = action else {
-            return EventResult::Bubble;
-        };
-        if let Some(moved) = self.list.nav(action) {
-            if moved {
-                fx.dirty.selection = true;
-            } else {
-                *fx.needs_redraw = false;
-            }
-            return EventResult::Consumed;
-        }
-        if action == KeyAction::StartSearch {
-            self.filter.start_search();
-            fx.dirty.selection = true;
-            return EventResult::Consumed;
-        }
-        EventResult::Bubble
+        list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
     pub fn apply_filters(&mut self, issues: &[Issue], me: &str, label_orders: &LabelOrders) {
@@ -77,18 +37,7 @@ impl IssueListState {
             .iter()
             .enumerate()
             .filter(|(_, item)| matches_issue(item, &self.filter.conditions, me))
-            .filter(|(_, item)| {
-                let mut haystack = item.title.to_lowercase();
-                for a in &item.assignees {
-                    haystack.push(' ');
-                    haystack.push_str(&a.username.to_lowercase());
-                }
-                for l in &item.labels {
-                    haystack.push(' ');
-                    haystack.push_str(&l.to_lowercase());
-                }
-                self.filter.fuzzy_matches(&haystack)
-            })
+            .filter(|(_, item)| self.filter.fuzzy_matches(&list_model::issue_haystack(item)))
             .map(|(i, _)| i)
             .collect();
 
@@ -145,10 +94,9 @@ pub fn render(
         .zip(&state.list.indices[window])
         .map(|(row_idx, &idx)| {
             let item = &issues[idx];
-            let source_span = {
+            let source = {
                 let p = item.project_path();
-                let short = p.rsplit('/').next().unwrap_or(p);
-                Span::styled(short.to_string(), styles::source_external_style())
+                p.rsplit('/').next().unwrap_or(p).to_string()
             };
             let assignees = item
                 .assignees
@@ -163,11 +111,7 @@ pub fn render(
             let (state_icon, state_text) = if let Some(status) = item.status_name() {
                 (styles::status_icon(status), status.to_string())
             } else {
-                let icon = match item.state.as_str() {
-                    "opened" => styles::ICON_OPEN,
-                    "closed" => styles::ICON_CLOSED,
-                    _ => " ",
-                };
+                let icon = styles::state_icon(&item.state);
                 (icon, item.state.clone())
             };
 
@@ -180,27 +124,18 @@ pub fn render(
             let row = Row::new([
                 Cell::from(Span::styled(
                     format!("#{}", item.iid),
-                    Style::default().fg(styles::text_dim()),
+                    styles::fg(styles::text_dim()),
                 )),
-                Cell::from(Span::styled(
-                    source_span.to_string(),
-                    styles::source_external_style(),
-                )),
+                Cell::from(Span::styled(source, styles::source_external_style())),
                 Cell::from(item.title.clone()),
                 Cell::from(Line::from(Span::styled(
                     format!("{state_icon} {state_text}"),
                     state_style,
                 ))),
-                Cell::from(Span::styled(
-                    author.to_string(),
-                    Style::default().fg(styles::cyan()),
-                )),
-                Cell::from(Span::styled(
-                    assignees,
-                    Style::default().fg(styles::magenta()),
-                )),
+                Cell::from(Span::styled(author.to_string(), styles::fg(styles::cyan()))),
+                Cell::from(Span::styled(assignees, styles::fg(styles::magenta()))),
                 Cell::from(labels),
-                Cell::from(Span::styled(age, Style::default().fg(styles::text_dim()))),
+                Cell::from(Span::styled(age, styles::fg(styles::text_dim()))),
             ]);
             let is_selected = selected_idx == Some(row_idx);
             let is_closed = !item.is_open();
@@ -241,18 +176,7 @@ pub fn render(
     frame.render_stateful_widget(table, chunks[1], &mut table_state);
 
     if let Some(item) = state.list.selected_item(issues) {
-        let mut spans: Vec<Span> = vec![Span::styled(" Labels: ", styles::help_desc_style())];
-        if item.labels.is_empty() {
-            spans.push(Span::styled("none", styles::help_desc_style()));
-        } else {
-            for (i, label) in item.labels.iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::raw(" "));
-                }
-                let color = label_colors.get(label.as_str()).map(String::as_str);
-                spans.extend(styles::label_spans(label, color));
-            }
-        }
+        let spans = list_model::label_preview(&item.labels, label_colors);
         let preview = Paragraph::new(vec![
             Line::from(spans),
             Line::from(vec![
@@ -263,13 +187,10 @@ pub fn render(
                         .map(|a| a.username.as_str())
                         .collect::<Vec<_>>()
                         .join(", "),
-                    ratatui::style::Style::default().fg(styles::text_bright()),
+                    styles::fg(styles::text_bright()),
                 ),
                 Span::styled("  Source: ", styles::help_desc_style()),
-                Span::styled(
-                    item.project_path().to_string(),
-                    ratatui::style::Style::default().fg(styles::text()),
-                ),
+                Span::styled(item.project_path().to_string(), styles::fg(styles::text())),
             ]),
         ])
         .style(ratatui::style::Style::default().bg(styles::surface()));

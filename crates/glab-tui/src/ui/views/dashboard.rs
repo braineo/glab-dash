@@ -1,20 +1,19 @@
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
 
 use crossterm::event::KeyEvent;
 
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
 use crate::ui::styles;
-use crate::ui::views::list_model::{FilterBarAction, ItemList, UserFilter};
+use crate::ui::views::list_model::{self, ItemList, UserFilter};
 use glab_config::Config;
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, WorkItemStatus};
 use glab_core::kanban::KanbanColumn;
-use glab_core::sort;
 use glab_core::sort::label_order::LabelOrders;
 
 use std::collections::HashMap;
@@ -89,15 +88,7 @@ pub struct IterationHealth {
 
 impl IterationHealth {
     pub fn handle_key(&mut self, action: KeyAction, fx: &mut Effects) -> EventResult {
-        if let Some(moved) = self.active_list_mut().nav(action) {
-            if moved {
-                fx.dirty.selection = true;
-            } else {
-                *fx.needs_redraw = false;
-            }
-            return EventResult::Consumed;
-        }
-        EventResult::Bubble
+        list_model::handle_nav(self.active_list_mut(), action, fx)
     }
 
     pub fn active_list(&self) -> &ItemList<Issue> {
@@ -161,22 +152,7 @@ impl IterationBoardState {
         mut health: Option<&mut IterationHealth>,
         fx: &mut Effects,
     ) -> EventResult {
-        if self.filter.bar_focused {
-            match self.filter.handle_bar_key(key) {
-                FilterBarAction::Deleted => {
-                    fx.dirty.view_state = true;
-                    fx.cmds.push(Cmd::PersistViewState);
-                }
-                FilterBarAction::Unfocused | FilterBarAction::Consumed => {}
-            }
-            return EventResult::Consumed;
-        }
-
-        if self.filter.is_searching() {
-            if self.filter.handle_fuzzy_input(key) == Some(true) {
-                fx.dirty.view_state = true;
-            }
-            fx.dirty.selection = true;
+        if list_model::handle_filter_key(&mut self.filter, key, fx) {
             return EventResult::Consumed;
         }
 
@@ -191,16 +167,9 @@ impl IterationBoardState {
         } else {
             self.columns
                 .get_mut(self.focused_column)
-                .and_then(|col| {
-                    let moved = col.list.nav(action)?;
-                    if moved {
-                        fx.dirty.selection = true;
-                    } else {
-                        *fx.needs_redraw = false;
-                    }
-                    Some(EventResult::Consumed)
+                .map_or(EventResult::Bubble, |col| {
+                    list_model::handle_nav(&mut col.list, action, fx)
                 })
-                .unwrap_or(EventResult::Bubble)
         };
         if child.handled() {
             return child;
@@ -301,28 +270,15 @@ impl IterationBoardState {
 
         for (col, anchor) in self.columns.iter_mut().zip(&anchors) {
             col.list.indices.retain(|&i| {
-                let item = &issues[i];
-                if !glab_core::filter::condition::matches_issue(item, &self.filter.conditions, me) {
-                    return false;
-                }
-                let mut haystack = item.title.to_lowercase();
-                for a in &item.assignees {
-                    haystack.push(' ');
-                    haystack.push_str(&a.username.to_lowercase());
-                }
-                for l in &item.labels {
-                    haystack.push(' ');
-                    haystack.push_str(&l.to_lowercase());
-                }
-                self.filter.fuzzy_matches(&haystack)
+                glab_core::filter::condition::matches_issue(&issues[i], &self.filter.conditions, me)
             });
-            sort::sort_issues(
-                &mut col.list.indices,
+            list_model::settle_issues(
+                &mut col.list,
                 issues,
-                &self.filter.sort_specs,
+                &self.filter,
                 label_orders,
+                anchor.as_deref(),
             );
-            col.list.restore(issues, anchor.as_deref());
         }
     }
 
@@ -366,10 +322,7 @@ pub fn render(
             styles::title_style(),
         ),
         Span::styled(styles::ICON_SEPARATOR, styles::help_desc_style()),
-        Span::styled(
-            format!("Team: {team_name}"),
-            Style::default().fg(styles::teal()),
-        ),
+        Span::styled(format!("Team: {team_name}"), styles::fg(styles::teal())),
         Span::styled(styles::ICON_SEPARATOR, styles::help_desc_style()),
         Span::styled(
             format!("Tracking: {tracking_display}"),
@@ -378,7 +331,7 @@ pub fn render(
         if loading {
             Span::styled(
                 format!(" {}", styles::ICON_LOADING),
-                Style::default().fg(styles::yellow()),
+                styles::fg(styles::yellow()),
             )
         } else {
             Span::raw("")
@@ -388,7 +341,7 @@ pub fn render(
         Block::default()
             .borders(Borders::BOTTOM)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(styles::border())),
+            .border_style(styles::fg(styles::border())),
     );
     frame.render_widget(header, chunks[0]);
 
@@ -417,6 +370,17 @@ pub fn render(
     );
 }
 
+fn iteration_title(iter: &Iteration) -> String {
+    match iter.title.as_deref().filter(|t| !t.is_empty()) {
+        Some(title) => title.to_string(),
+        // Titles are often null for auto-generated iterations.
+        None => match (&iter.start_date, &iter.due_date) {
+            (Some(s), Some(d)) => format!("{s} \u{2014} {d}"),
+            _ => "Current".to_string(),
+        },
+    }
+}
+
 fn render_iteration_board(
     frame: &mut Frame,
     area: Rect,
@@ -434,65 +398,24 @@ fn render_iteration_board(
         return;
     }
 
-    let iter_label = current_iteration.map_or_else(
-        || "No current iteration".to_string(),
-        |i| match i.title.as_deref().filter(|t| !t.is_empty()) {
-            Some(title) => title.to_string(),
-            // Titles are often null for auto-generated iterations.
-            None => match (&i.start_date, &i.due_date) {
-                (Some(s), Some(d)) => format!("{s} \u{2014} {d}"),
-                _ => "Current".to_string(),
-            },
-        },
-    );
+    let iter_label =
+        current_iteration.map_or_else(|| "No current iteration".to_string(), iteration_title);
 
-    let title_line = if board.filter.is_searching() {
-        Line::from(vec![
-            Span::styled(
-                format!(" {} {iter_label} /", styles::ICON_OPEN),
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                board.filter.fuzzy_query.as_str(),
-                Style::default()
-                    .fg(styles::text_bright())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("\u{258e}", Style::default().fg(styles::cyan())),
-        ])
-    } else if board.filter.has_query() {
-        Line::from(vec![
-            Span::styled(
-                format!(" {} {iter_label} /", styles::ICON_OPEN),
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                board.filter.fuzzy_query.as_str(),
-                Style::default()
-                    .fg(styles::text_bright())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])
-    } else {
+    let header = format!("{} {iter_label}", styles::ICON_OPEN);
+    let title_line = list_model::search_title(&header, &board.filter).unwrap_or_else(|| {
         Line::from(Span::styled(
-            format!(" {} {iter_label}", styles::ICON_OPEN),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
+            format!(" {header}"),
+            styles::bold(styles::text_bright()),
         ))
-    };
+    });
 
     let outer_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(if board.filter.is_searching() {
-            Style::default().fg(styles::cyan())
+            styles::fg(styles::cyan())
         } else {
-            Style::default().fg(styles::border())
+            styles::fg(styles::border())
         })
         .title(title_line);
 
@@ -556,32 +479,7 @@ fn render_board_column(
     let count = col.list.len();
     let header_text = format!("{} ({})", col.column.name, count);
 
-    let border_style = if is_focused {
-        Style::default()
-            .fg(styles::blue())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(styles::text_dim())
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(if is_focused {
-            BorderType::Thick
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(border_style)
-        .title(Span::styled(
-            header_text,
-            if is_focused {
-                Style::default()
-                    .fg(styles::text_bright())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(styles::text())
-            },
-        ));
+    let block = list_model::column_block(Line::from(header_text), is_focused);
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -600,12 +498,12 @@ fn render_board_column(
             let assignee = item.assignees.first().map_or("-", |u| u.username.as_str());
 
             Row::new(vec![
-                Cell::from(Span::styled(iid, Style::default().fg(styles::text_dim()))),
+                Cell::from(Span::styled(iid, styles::fg(styles::text_dim()))),
                 Cell::from(Span::styled(
                     item.title.as_str(),
-                    Style::default().fg(styles::text()),
+                    styles::fg(styles::text()),
                 )),
-                Cell::from(Span::styled(assignee, Style::default().fg(styles::cyan()))),
+                Cell::from(Span::styled(assignee, styles::fg(styles::cyan()))),
             ])
         })
         .collect();
@@ -632,20 +530,14 @@ fn render_column_indicator(
     let mut spans: Vec<Span> = Vec::new();
 
     if win_start > 0 {
-        spans.push(Span::styled(
-            "\u{25c0} ",
-            Style::default().fg(styles::text_dim()),
-        ));
+        spans.push(Span::styled("\u{25c0} ", styles::fg(styles::text_dim())));
     } else {
         spans.push(Span::raw("  "));
     }
 
     for (i, col) in board.columns.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled(
-                " \u{2502} ",
-                Style::default().fg(styles::border()),
-            ));
+            spans.push(Span::styled(" \u{2502} ", styles::fg(styles::border())));
         }
 
         let label = format!("{} {}", col.column.name, col.list.len());
@@ -653,23 +545,18 @@ fn render_column_indicator(
         let is_focused = i == board.focused_column;
 
         let style = if is_focused {
-            Style::default()
-                .fg(styles::cyan())
-                .add_modifier(Modifier::BOLD)
+            styles::bold(styles::cyan())
         } else if in_window {
-            Style::default().fg(styles::text_bright())
+            styles::fg(styles::text_bright())
         } else {
-            Style::default().fg(styles::text_dim())
+            styles::fg(styles::text_dim())
         };
 
         spans.push(Span::styled(label, style));
     }
 
     if win_end < board.columns.len() {
-        spans.push(Span::styled(
-            " \u{25b6}",
-            Style::default().fg(styles::text_dim()),
-        ));
+        spans.push(Span::styled(" \u{25b6}", styles::fg(styles::text_dim())));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -750,17 +637,7 @@ fn render_progress_line(
     health: &IterationHealth,
     current_iteration: Option<&Iteration>,
 ) {
-    let iter_label = current_iteration.map_or_else(
-        || "Iteration".to_string(),
-        |i| match i.title.as_deref().filter(|t| !t.is_empty()) {
-            Some(title) => title.to_string(),
-            // Titles are often null for auto-generated iterations.
-            None => match (&i.start_date, &i.due_date) {
-                (Some(s), Some(d)) => format!("{s} \u{2014} {d}"),
-                _ => "Current".to_string(),
-            },
-        },
-    );
+    let iter_label = current_iteration.map_or_else(|| "Iteration".to_string(), iteration_title);
 
     let pct = (health.done_issues * 100)
         .checked_div(health.total_issues)
@@ -781,11 +658,9 @@ fn render_progress_line(
     let mut spans = vec![
         Span::styled(
             format!(" {iter_label}"),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::text_bright()),
         ),
-        Span::styled(" \u{2502} ", Style::default().fg(styles::border())),
+        Span::styled(" \u{2502} ", styles::fg(styles::border())),
     ];
 
     if health.days_total > 0 {
@@ -794,30 +669,18 @@ fn render_progress_line(
                 "Day {}/{} ({}d left)",
                 health.days_elapsed, health.days_total, health.days_remaining
             ),
-            Style::default().fg(styles::text()),
+            styles::fg(styles::text()),
         ));
-        spans.push(Span::styled(
-            " \u{2502} ",
-            Style::default().fg(styles::border()),
-        ));
+        spans.push(Span::styled(" \u{2502} ", styles::fg(styles::border())));
     }
 
-    spans.push(Span::styled(
-        bar_filled,
-        Style::default().fg(styles::green()),
-    ));
-    spans.push(Span::styled(
-        bar_empty,
-        Style::default().fg(styles::text_dim()),
-    ));
+    spans.push(Span::styled(bar_filled, styles::fg(styles::green())));
+    spans.push(Span::styled(bar_empty, styles::fg(styles::text_dim())));
     spans.push(Span::styled(
         format!(" {}/{} done", health.done_issues, health.total_issues),
-        Style::default().fg(styles::text()),
+        styles::fg(styles::text()),
     ));
-    spans.push(Span::styled(
-        " \u{2502} ",
-        Style::default().fg(styles::border()),
-    ));
+    spans.push(Span::styled(" \u{2502} ", styles::fg(styles::border())));
 
     spans.push(Span::styled(burn_label, Style::default().fg(burn_color)));
 
@@ -860,9 +723,7 @@ fn render_health_tabs(frame: &mut Frame, area: Rect, health: &IterationHealth) {
         if is_active {
             spans.push(Span::styled(
                 format!("[{count_str}]"),
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(Modifier::BOLD),
+                styles::bold(styles::cyan()),
             ));
         } else {
             let color = if *count > 0 {
@@ -940,16 +801,13 @@ fn render_health_list(
                 }
             };
             let row = Row::new(vec![
-                Cell::from(Span::styled(
-                    iid_str,
-                    Style::default().fg(styles::text_dim()),
-                )),
+                Cell::from(Span::styled(iid_str, styles::fg(styles::text_dim()))),
                 Cell::from(Span::styled(
                     item.title.as_str(),
-                    Style::default().fg(styles::text()),
+                    styles::fg(styles::text()),
                 )),
-                Cell::from(Span::styled(assignee, Style::default().fg(styles::cyan()))),
-                Cell::from(Span::styled(detail, Style::default().fg(styles::yellow()))),
+                Cell::from(Span::styled(assignee, styles::fg(styles::cyan()))),
+                Cell::from(Span::styled(detail, styles::fg(styles::yellow()))),
             ]);
             if i % 2 == 1 {
                 row.style(styles::row_alt_style())
@@ -1032,18 +890,14 @@ fn render_stats_summary(
         ),
         Span::styled(
             format!("{tracking_issues}"),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::text_bright()),
         ),
-        Span::styled(" tracking  ", Style::default().fg(styles::text_dim())),
+        Span::styled(" tracking  ", styles::fg(styles::text_dim())),
         Span::styled(
             format!("{external_issues}"),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::text_bright()),
         ),
-        Span::styled(" external", Style::default().fg(styles::text_dim())),
+        Span::styled(" external", styles::fg(styles::text_dim())),
     ];
     if unassigned_issues > 0 {
         issue_spans.push(Span::styled("  ", Style::default()));
@@ -1058,26 +912,16 @@ fn render_stats_summary(
             format!(" {} ", styles::ICON_MRS),
             styles::section_header_style(),
         ),
-        Span::styled(
-            format!("{open_mrs}"),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" open  ", Style::default().fg(styles::text_dim())),
-        Span::styled(
-            format!("{draft_mrs}"),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" draft", Style::default().fg(styles::text_dim())),
+        Span::styled(format!("{open_mrs}"), styles::bold(styles::text_bright())),
+        Span::styled(" open  ", styles::fg(styles::text_dim())),
+        Span::styled(format!("{draft_mrs}"), styles::bold(styles::text_bright())),
+        Span::styled(" draft", styles::fg(styles::text_dim())),
     ];
     if my_review_mrs > 0 {
         mr_spans.push(Span::styled("  ", Style::default()));
         mr_spans.push(Span::styled(
             format!("{my_review_mrs} review"),
-            Style::default().fg(styles::yellow()),
+            styles::fg(styles::yellow()),
         ));
     }
 
@@ -1127,21 +971,14 @@ fn render_member_table(
                 })
                 .count();
             let row = Row::new(vec![
-                Cell::from(Span::styled(
-                    member.clone(),
-                    Style::default().fg(styles::text()),
-                )),
+                Cell::from(Span::styled(member.clone(), styles::fg(styles::text()))),
                 Cell::from(Span::styled(
                     issue_count.to_string(),
-                    Style::default()
-                        .fg(styles::text_bright())
-                        .add_modifier(Modifier::BOLD),
+                    styles::bold(styles::text_bright()),
                 )),
                 Cell::from(Span::styled(
                     mr_count.to_string(),
-                    Style::default()
-                        .fg(styles::text_bright())
-                        .add_modifier(Modifier::BOLD),
+                    styles::bold(styles::text_bright()),
                 )),
             ]);
             if i % 2 == 1 {

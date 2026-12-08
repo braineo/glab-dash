@@ -53,11 +53,7 @@ impl App {
                 let _ = self.ctx.db.set_kv("issue_view_state", &ivs);
                 let _ = self.ctx.db.set_kv("mr_view_state", &mvs);
 
-                let team = self
-                    .ui
-                    .active_team
-                    .and_then(|i| self.ctx.config.teams.get(i))
-                    .map(|t| t.name.clone());
+                let team = self.active_team().map(|t| t.name.clone());
                 let _ = self.ctx.db.set_kv("active_team", &team);
                 let _ = self
                     .ctx
@@ -87,54 +83,21 @@ impl App {
             }
             Cmd::FetchHealthData => self.maybe_fetch_health_data(),
 
-            Cmd::SpawnCloseIssue { issue_id } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
-                    let result = client
-                        .update_issue(&issue_id, serde_json::json!({"stateEvent": "CLOSE"}))
-                        .await;
-                    let _ = tx.send(AsyncMsg::IssueUpdated(result));
-                });
-            }
-            Cmd::SpawnReopenIssue { issue_id } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
-                    let result = client
-                        .update_issue(&issue_id, serde_json::json!({"stateEvent": "REOPEN"}))
-                        .await;
-                    let _ = tx.send(AsyncMsg::IssueUpdated(result));
-                });
-            }
+            Cmd::SpawnCloseIssue { issue_id } => self.spawn_issue_state(issue_id, "CLOSE"),
+            Cmd::SpawnReopenIssue { issue_id } => self.spawn_issue_state(issue_id, "REOPEN"),
             Cmd::SpawnCloseMr { project, iid } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
-                    let result = client.close_mr(&project, &iid).await;
-                    let _ = tx.send(AsyncMsg::MrUpdated(result));
+                self.ctx.spawn(|client| async move {
+                    AsyncMsg::MrUpdated(client.close_mr(&project, &iid).await)
                 });
             }
             Cmd::SpawnApproveMr { project, iid } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
-                    let result = client
-                        .approve_mr(&project, &iid)
-                        .await
-                        .map(|()| format!("Approved !{iid}"));
-                    let _ = tx.send(AsyncMsg::ActionDone(result));
+                self.ctx.spawn(|client| async move {
+                    AsyncMsg::ActionDone(client.approve_mr(&project, &iid).await)
                 });
             }
             Cmd::SpawnMergeMr { project, iid } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
-                    let result = client
-                        .merge_mr(&project, &iid)
-                        .await
-                        .map(|()| format!("Merged !{iid}"));
-                    let _ = tx.send(AsyncMsg::ActionDone(result));
+                self.ctx.spawn(|client| async move {
+                    AsyncMsg::ActionDone(client.merge_mr(&project, &iid).await)
                 });
             }
             Cmd::SpawnMoveIteration {
@@ -142,13 +105,11 @@ impl App {
                 target_gid,
                 old_iteration,
             } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
+                self.ctx.spawn(|client| async move {
                     let result = client
                         .update_issue_iteration(&issue_id, target_gid.as_deref())
                         .await;
-                    let _ = tx.send(AsyncMsg::IterationUpdated(result, issue_id, old_iteration));
+                    AsyncMsg::IterationUpdated(result, issue_id, old_iteration)
                 });
             }
             // GitLab owns the link ids, so a write re-reads rather than
@@ -202,17 +163,22 @@ impl App {
                 status_id,
                 status_display,
             } => {
-                let client = self.ctx.client.clone();
-                let tx = self.ctx.async_tx.clone();
-                tokio::spawn(async move {
+                self.ctx.spawn(|client| async move {
                     let result = client
                         .update_issue_status(&issue_id, &status_id)
                         .await
                         .map(|()| (project, iid, status_display));
-                    let _ = tx.send(AsyncMsg::IssueStatusUpdated(result));
+                    AsyncMsg::IssueStatusUpdated(result)
                 });
             }
         }
+    }
+
+    fn spawn_issue_state(&self, issue_id: String, event: &'static str) {
+        self.ctx.spawn(|client| async move {
+            let input = serde_json::json!({ "stateEvent": event });
+            AsyncMsg::IssueUpdated(client.update_issue(&issue_id, input).await)
+        });
     }
 
     /// Re-reads every item in `reads`, not just the one written: one write can

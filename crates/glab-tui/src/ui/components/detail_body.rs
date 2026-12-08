@@ -60,8 +60,7 @@ impl DetailBody {
             Span::raw(" "),
             Span::styled(
                 format!(" {title} "),
-                Style::default()
-                    .fg(styles::cyan())
+                styles::fg(styles::cyan())
                     .bg(styles::overlay())
                     .add_modifier(Modifier::BOLD),
             ),
@@ -69,13 +68,13 @@ impl DetailBody {
         if let Some(tally) = tally {
             spans.push(Span::styled(
                 format!(" {tally} "),
-                Style::default().fg(styles::text_dim()),
+                styles::fg(styles::text_dim()),
             ));
         }
         let used: usize = spans.iter().map(Span::width).sum();
         spans.push(Span::styled(
             "\u{2500}".repeat(width.saturating_sub(used + 1)),
-            Style::default().fg(styles::border()),
+            styles::fg(styles::border()),
         ));
         self.push(Row::Chrome, Line::from(spans));
     }
@@ -98,7 +97,7 @@ impl DetailBody {
         };
         self.section("DESCRIPTION", None, width);
         let body = markdown::render(text, "", width.saturating_sub(LEAD));
-        let rail = Span::styled(RAIL, Style::default().fg(styles::border()));
+        let rail = Span::styled(RAIL, styles::fg(styles::border()));
         for line in trim_blanks(body) {
             self.push(
                 Row::Description,
@@ -216,7 +215,7 @@ impl DetailBody {
                 let selected = row == self.cursor;
                 let mut spans = vec![Span::styled(
                     if selected { CURSOR_BAR } else { " " },
-                    Style::default().fg(styles::orange()),
+                    styles::fg(styles::orange()),
                 )];
                 spans.extend(self.lines[row].spans.clone());
                 let line = Line::from(spans);

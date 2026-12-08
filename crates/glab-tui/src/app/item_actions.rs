@@ -69,13 +69,11 @@ pub fn submit_comment(
     ctx: &AppCtx,
     ui: &mut UiState,
 ) {
-    let client = ctx.client.clone();
-    let tx = ctx.async_tx.clone();
     let body = body.to_string();
     let (kind, project, iid) = (item.kind, item.project.clone(), item.iid.clone());
 
     ui.loading = true;
-    tokio::spawn(async move {
+    ctx.spawn(|client| async move {
         let written = match &target {
             CommentTarget::Reply(discussion) => client
                 .reply_to_discussion(kind, &project, &iid, discussion, &body)
@@ -91,10 +89,8 @@ pub fn submit_comment(
                 .map(|_| ()),
         };
         if let Err(e) = written {
-            let _ = tx.send(AsyncMsg::ActionDone(Err(e)));
-            return;
+            return AsyncMsg::ActionDone(Err(e));
         }
-        let discussions = client.list_discussions(kind, &project, &iid).await;
-        let _ = tx.send(AsyncMsg::DiscussionsLoaded(discussions));
+        AsyncMsg::DiscussionsLoaded(client.list_discussions(kind, &project, &iid).await)
     });
 }

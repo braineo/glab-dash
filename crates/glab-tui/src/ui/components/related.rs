@@ -114,7 +114,7 @@ fn row(related: &RelatedItem, reference: &str, ref_width: usize, width: usize) -
         std::slice::from_ref(&rail),
         Line::from(vec![
             Span::styled(relation, Style::default().fg(tint)),
-            Span::styled(reference, Style::default().fg(styles::cyan())),
+            Span::styled(reference, styles::fg(styles::cyan())),
             Span::styled(title, Style::default().fg(text)),
         ]),
     )
@@ -228,7 +228,7 @@ fn pick_target(
     Overlay::Picker {
         state: PickerState::new(&format!("Link \u{2014} {label}"), labels, false)
             .with_subtitles(subtitles)
-            .with_free_input(accept),
+            .with_free_input(accept, "Type to filter, or paste a URL or reference..."),
         on_complete: Box::new(move |values, app| {
             let Some(value) = values.first() else {
                 return;

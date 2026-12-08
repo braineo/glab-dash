@@ -1,9 +1,8 @@
 use super::{App, Overlay, View};
 use crate::cmd::Cmd;
-use crate::ui::components::chord_popup;
-use crate::ui::views::filter_editor;
+use crate::ui::components::{chord_popup, picker};
 use crate::ui::views::list_model::UserFilter;
-use glab_core::filter::{Field, Op};
+use glab_core::filter::{Field, FilterCondition, Op};
 
 impl App {
     pub(super) fn active_filter_mut(&mut self) -> &mut UserFilter {
@@ -266,16 +265,26 @@ impl App {
             return;
         };
 
-        // Straight to the value step: field and op are already picked.
-        let mut state = filter_editor::FilterEditorState::default();
-        state.selected_field = Some(field);
-        state.selected_op = Some(op);
-        state.step = filter_editor::EditorStep::EnterValue;
-        self.ui.overlay = Overlay::FilterEditor(state);
-        let suggestions = self.get_filter_suggestions();
-        if let Overlay::FilterEditor(ref mut s) = self.ui.overlay {
-            s.suggestions = suggestions;
+        let suggestions = self.get_filter_suggestions(&field);
+        let free_text = suggestions.is_empty() || matches!(op, Op::Contains | Op::NotContains);
+        let title = format!("{} {}", field.name(), op.symbol());
+        let mut state = picker::PickerState::new(&title, suggestions, false);
+        if free_text {
+            state =
+                state.with_free_input(|q| !q.is_empty(), "Type a value ($me, none, true/false)...");
         }
+        self.ui.overlay = Overlay::Picker {
+            state,
+            on_complete: Box::new(move |mut values, app| {
+                let Some(value) = values.pop() else { return };
+                app.active_filter_mut()
+                    .conditions
+                    .push(FilterCondition { field, op, value });
+                app.ui.dirty.view_state = true;
+                app.ui.pending_cmds.push(Cmd::PersistViewState);
+                app.action_show_filter_menu();
+            }),
+        };
     }
 
     pub(super) fn action_clear_filters(&mut self) {
@@ -284,14 +293,10 @@ impl App {
         self.ui.pending_cmds.push(Cmd::PersistViewState);
     }
 
-    pub(super) fn get_filter_suggestions(&self) -> Vec<String> {
-        let selected_field = match &self.ui.overlay {
-            Overlay::FilterEditor(state) => state.selected_field.as_ref(),
-            _ => None,
-        };
-        match selected_field {
-            Some(Field::Label) => self.data.labels.iter().map(|l| l.name.clone()).collect(),
-            Some(Field::State) => {
+    fn get_filter_suggestions(&self, field: &Field) -> Vec<String> {
+        match field {
+            Field::Label => self.data.labels.iter().map(|l| l.name.clone()).collect(),
+            Field::State => {
                 let mut states = vec![
                     "opened".to_string(),
                     "closed".to_string(),
@@ -310,8 +315,8 @@ impl App {
                 }
                 states
             }
-            Some(Field::Draft) => vec!["true".to_string(), "false".to_string()],
-            Some(Field::Assignee | Field::Author | Field::Reviewer | Field::ApprovedBy) => {
+            Field::Draft => vec!["true".to_string(), "false".to_string()],
+            Field::Assignee | Field::Author | Field::Reviewer | Field::ApprovedBy => {
                 let mut names = self.picker_members();
                 names.insert(0, "$me".to_string());
                 names.push("none".to_string());

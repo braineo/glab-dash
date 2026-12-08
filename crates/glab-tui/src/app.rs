@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::cmd::{Cmd, Dirty};
 use crate::ui::views::Views;
-use crate::ui::views::{dashboard, filter_editor};
+use crate::ui::views::dashboard;
 use glab_api::GitLabClient;
 use glab_config::Config;
 use glab_core::comment_filter::CommentFilter;
@@ -68,11 +68,10 @@ pub enum Overlay {
         state: crate::ui::components::label_editor::LabelEditorState,
     },
     CommentInput {
-        input: crate::ui::components::input::CommentInput,
+        input: Box<crate::ui::components::input::CommentInput>,
         autocomplete: Box<crate::ui::components::autocomplete::AutocompleteState>,
         target: crate::ui::components::input::CommentTarget,
     },
-    FilterEditor(filter_editor::FilterEditorState),
 }
 
 /// Rebuilt on every view or selection change by `refresh_focused`.
@@ -100,15 +99,15 @@ impl FocusedItem {
 
 pub enum AsyncMsg {
     IssuesLoaded(Result<Vec<Issue>>, bool),
-    MrsLoaded(Result<(Vec<MergeRequest>, Vec<MergeRequest>)>, bool),
+    MrsLoaded(Result<Vec<MergeRequest>>, bool),
     DiscussionsLoaded(Result<Vec<glab_core::domain::Discussion>>),
     RelatedLoaded(Result<Vec<RelatedItem>>, String),
-    ActionDone(Result<String>),
+    ActionDone(Result<()>),
     IssueUpdated(Result<Issue>),
     MrUpdated(Result<MergeRequest>),
     /// (`project_path`, iid, `new_status_name`)
     IssueStatusUpdated(Result<(String, String, String)>),
-    LabelsLoaded(Result<Vec<ProjectLabel>>),
+    LabelsLoaded(Vec<ProjectLabel>),
     /// (statuses, project, `issue_db_id`, iid, `close_only`)
     StatusesLoaded(Result<Vec<WorkItemStatus>>, String, String, String, bool),
     IterationsLoaded(Result<Vec<Iteration>>),
@@ -132,6 +131,20 @@ pub struct AppCtx {
     pub client: GitLabClient,
     pub async_tx: mpsc::UnboundedSender<AsyncMsg>,
     pub db: Db,
+}
+
+impl AppCtx {
+    /// Runs `work` off the UI thread and delivers the message it ends in.
+    pub fn spawn<Fut>(&self, work: impl FnOnce(GitLabClient) -> Fut) -> tokio::task::JoinHandle<()>
+    where
+        Fut: Future<Output = AsyncMsg> + Send + 'static,
+    {
+        let tx = self.async_tx.clone();
+        let work = work(self.client.clone());
+        tokio::spawn(async move {
+            let _ = tx.send(work.await);
+        })
+    }
 }
 
 pub struct AppData {
@@ -165,7 +178,6 @@ pub struct UiState {
     pub focused: Option<FocusedItem>,
     pub active_team: Option<usize>,
     pub loading: bool,
-    pub loading_msg: &'static str,
     pub error: Option<String>,
     pub last_fetched_at: Option<u64>,
     pub fetch_started_at: Option<u64>,
@@ -245,7 +257,6 @@ impl App {
                 focused: None,
                 active_team: None,
                 loading: false,
-                loading_msg: "",
                 error: filter_error,
                 last_fetched_at: None,
                 fetch_started_at: None,
@@ -304,7 +315,7 @@ impl App {
             self.data.unplanned_work_state = FetchState::Done;
         }
 
-        self.rescope();
+        self.rescope(true, true);
         self.refresh_shadow_work();
         self.rebuild_board_issues();
         self.rebuild_label_color_map();
@@ -317,95 +328,61 @@ impl App {
     }
 
     fn refresh_focused(&mut self) {
-        self.ui.focused = match self.ui.view {
-            View::IssueDetail => self.current_detail_issue().map(|item| FocusedItem::Issue {
+        let views = &self.ui.views;
+        let issue = match self.ui.view {
+            View::IssueDetail => self.current_detail_issue(),
+            View::IssueList => views.issue_list.selected_issue(&self.data.team_issues),
+            View::Planning => views.planning.selected_issue(&self.data.team_issues),
+            View::Dashboard if views.board.health_focused => views.health.as_ref().and_then(|h| {
+                h.selected_issue(&self.data.board_issues, &self.data.shadow_work_cache)
+            }),
+            View::Dashboard => views.board.selected_issue(&self.data.board_issues),
+            View::MrDetail | View::MrList => None,
+        };
+        let mr = match self.ui.view {
+            View::MrDetail => self.current_detail_mr(),
+            View::MrList => views.mr_list.selected_mr(&self.data.team_mrs),
+            _ => None,
+        };
+        self.ui.focused = issue
+            .map(|item| FocusedItem::Issue {
                 project: item.project_path().to_string(),
                 id: item.id.clone(),
                 iid: item.iid.clone(),
-            }),
-            View::MrDetail => self.current_detail_mr().map(|item| FocusedItem::Mr {
-                project: item.project_path().to_string(),
-                iid: item.iid.clone(),
-            }),
-            View::IssueList => self
-                .ui
-                .views
-                .issue_list
-                .selected_issue(&self.data.team_issues)
-                .map(|item| FocusedItem::Issue {
-                    project: item.project_path().to_string(),
-                    id: item.id.clone(),
-                    iid: item.iid.clone(),
-                }),
-            View::MrList => self
-                .ui
-                .views
-                .mr_list
-                .selected_mr(&self.data.team_mrs)
-                .map(|item| FocusedItem::Mr {
+            })
+            .or_else(|| {
+                mr.map(|item| FocusedItem::Mr {
                     project: item.project_path().to_string(),
                     iid: item.iid.clone(),
-                }),
-            View::Planning => self
-                .ui
-                .views
-                .planning
-                .selected_issue(&self.data.team_issues)
-                .map(|item| FocusedItem::Issue {
-                    project: item.project_path().to_string(),
-                    id: item.id.clone(),
-                    iid: item.iid.clone(),
-                }),
-            View::Dashboard if self.ui.views.board.health_focused => self
-                .ui
-                .views
-                .health
-                .as_ref()
-                .and_then(|h| {
-                    h.selected_issue(&self.data.board_issues, &self.data.shadow_work_cache)
                 })
-                .map(|item| FocusedItem::Issue {
-                    project: item.project_path().to_string(),
-                    id: item.id.clone(),
-                    iid: item.iid.clone(),
-                }),
-            View::Dashboard => self
-                .ui
-                .views
-                .board
-                .selected_issue(&self.data.board_issues)
-                .map(|item| FocusedItem::Issue {
-                    project: item.project_path().to_string(),
-                    id: item.id.clone(),
-                    iid: item.iid.clone(),
-                }),
-        };
+            });
     }
 
     /// The single place the team filter is applied.
-    fn rescope(&mut self) {
-        let Some(team) = self.active_team() else {
-            self.data.team_issues = self.data.issues.clone();
-            self.data.team_mrs = self.data.mrs.clone();
-            return;
-        };
+    fn rescope(&mut self, issues: bool, mrs: bool) {
+        let team = self
+            .ui
+            .active_team
+            .and_then(|i| self.ctx.config.teams.get(i));
         let me = &self.ctx.config.me;
-        let issues: Vec<Issue> = self
-            .data
-            .issues
-            .iter()
-            .filter(|i| team.owns_issue(i, me))
-            .cloned()
-            .collect();
-        let mrs: Vec<MergeRequest> = self
-            .data
-            .mrs
-            .iter()
-            .filter(|m| team.owns_mr(m, me))
-            .cloned()
-            .collect();
-        self.data.team_issues = issues;
-        self.data.team_mrs = mrs;
+        if issues {
+            self.data.team_issues = self
+                .data
+                .issues
+                .iter()
+                .filter(|i| team.is_none_or(|t| t.owns_issue(i, me)))
+                .cloned()
+                .collect();
+        }
+        if mrs {
+            self.data.team_mrs = self
+                .data
+                .mrs
+                .iter()
+                .filter(|m| team.is_none_or(|t| t.owns_mr(m, me)))
+                .cloned()
+                .collect();
+        }
     }
 
     /// `None` is the "All" view.
@@ -444,9 +421,7 @@ impl App {
         if d.labels {
             self.rebuild_label_color_map();
         }
-        if d.issues || d.mrs {
-            self.rescope();
-        }
+        self.rescope(d.issues, d.mrs);
         if d.issues || d.view_state {
             self.refilter_issues();
         }
@@ -590,7 +565,7 @@ impl App {
 
         // Skipping any already in memory, e.g. an optimistic update.
         if let Some(iter_id) = &current_iter_id
-            && let Ok(closed) = self.ctx.db.load_issues(Some("closed"))
+            && let Ok(closed) = self.ctx.db.load_closed_issues_in_iteration(iter_id)
         {
             let existing: std::collections::HashSet<String> = self
                 .data
@@ -599,20 +574,13 @@ impl App {
                 .map(|i| i.id.clone())
                 .collect();
 
-            let team = self
-                .ui
-                .active_team
-                .and_then(|i| self.ctx.config.teams.get(i));
+            let team = self.active_team();
 
             let me = &self.ctx.config.me;
 
             let scoped: Vec<Issue> = closed
                 .into_iter()
-                .filter(|i| {
-                    !existing.contains(&i.id)
-                        && i.iteration.as_ref().is_some_and(|it| it.id == *iter_id)
-                        && team.is_none_or(|t| t.owns_issue(i, me))
-                })
+                .filter(|i| !existing.contains(&i.id) && team.is_none_or(|t| t.owns_issue(i, me)))
                 .collect();
 
             self.data.board_issues.extend(scoped);

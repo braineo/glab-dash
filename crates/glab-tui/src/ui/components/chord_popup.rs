@@ -1,3 +1,4 @@
+use super::centered_rect_abs;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -154,23 +155,9 @@ pub fn generate_name_codes(labels: &[String]) -> Vec<String> {
 
             let mut used_second: Vec<char> = Vec::new();
             for &idx in group {
-                let mut assigned = false;
-                for &c in alpha_chars[idx].iter().skip(1) {
-                    if !used_second.contains(&c) {
-                        codes[idx] = format!("{first}{c}");
-                        used_second.push(c);
-                        assigned = true;
-                        break;
-                    }
-                }
-                if !assigned {
-                    for c in 'a'..='z' {
-                        if !used_second.contains(&c) {
-                            codes[idx] = format!("{first}{c}");
-                            used_second.push(c);
-                            break;
-                        }
-                    }
+                if let Some(c) = free_char(&alpha_chars[idx], &used_second) {
+                    codes[idx] = format!("{first}{c}");
+                    used_second.push(c);
                 }
             }
         }
@@ -211,28 +198,24 @@ pub fn generate_priority_codes(labels: &[String]) -> Vec<String> {
             if idx == primary {
                 continue;
             }
-            let mut assigned = false;
-            for &c in alpha_chars[idx].iter().skip(1) {
-                if !used.contains(&c) {
-                    codes[idx] = c.to_string();
-                    used.push(c);
-                    assigned = true;
-                    break;
-                }
-            }
-            if !assigned {
-                for c in 'a'..='z' {
-                    if !used.contains(&c) {
-                        codes[idx] = c.to_string();
-                        used.push(c);
-                        break;
-                    }
-                }
+            if let Some(c) = free_char(&alpha_chars[idx], &used) {
+                codes[idx] = c.to_string();
+                used.push(c);
             }
         }
     }
 
     codes
+}
+
+/// A later letter of the label first, then anything left in the alphabet.
+fn free_char(label_chars: &[char], used: &[char]) -> Option<char> {
+    label_chars
+        .iter()
+        .skip(1)
+        .copied()
+        .chain('a'..='z')
+        .find(|c| !used.contains(c))
 }
 
 /// Returns each label's alpha chars, the indices grouped by first letter, and
@@ -314,7 +297,7 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &ChordState) {
         .unwrap_or(u16::MAX)
         .min(area.height.saturating_sub(2));
 
-    let popup = centered_rect(popup_width, popup_height, area);
+    let popup = centered_rect_abs(popup_width, popup_height, area);
     frame.render_widget(Clear, popup);
 
     let block = styles::overlay_block(&state.title);
@@ -344,7 +327,7 @@ fn render_grid(frame: &mut Frame, area: Rect, state: &ChordState) {
                     let label_style = if is_active {
                         styles::overlay_text_style()
                     } else {
-                        Style::default().fg(styles::chord_dim())
+                        styles::fg(styles::chord_dim())
                     };
                     let prefix = if state.kind == ChordKind::Status {
                         "  "
@@ -382,7 +365,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
         .unwrap_or(u16::MAX)
         .min(area.height.saturating_sub(2));
 
-    let popup = centered_rect(popup_width, popup_height, area);
+    let popup = centered_rect_abs(popup_width, popup_height, area);
     frame.render_widget(Clear, popup);
 
     let block = styles::overlay_block(&state.title);
@@ -396,12 +379,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
         if let Some(title) = label.strip_prefix(HEADER) {
             lines.push(Line::from(vec![
                 Span::raw(" "),
-                Span::styled(
-                    title.to_string(),
-                    Style::default()
-                        .fg(styles::text_dim())
-                        .add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(title.to_string(), styles::bold(styles::text_dim())),
             ]));
             continue;
         }
@@ -410,7 +388,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
             let line = "─".repeat(item_width);
             lines.push(Line::from(Span::styled(
                 line,
-                Style::default().fg(styles::chord_dim()),
+                styles::fg(styles::chord_dim()),
             )));
             continue;
         }
@@ -423,7 +401,7 @@ fn render_sectioned(frame: &mut Frame, area: Rect, state: &ChordState) {
         let label_style = if is_active {
             styles::overlay_text_style()
         } else {
-            Style::default().fg(styles::chord_dim())
+            styles::fg(styles::chord_dim())
         };
         spans.push(Span::styled(label.clone(), label_style));
         lines.push(Line::from(spans));
@@ -452,21 +430,17 @@ pub fn render_code(
     if active && typed > 0 {
         spans.push(Span::styled(
             code[..typed].to_string(),
-            Style::default().fg(styles::overlay_text_dim()),
+            styles::fg(styles::overlay_text_dim()),
         ));
         spans.push(Span::styled(
             code[typed..].to_string(),
-            Style::default()
-                .fg(styles::yellow())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::yellow()),
         ));
     } else {
         let sty = if active {
-            Style::default()
-                .fg(styles::magenta())
-                .add_modifier(Modifier::BOLD)
+            styles::bold(styles::magenta())
         } else {
-            Style::default().fg(styles::chord_dim())
+            styles::fg(styles::chord_dim())
         };
         spans.push(Span::styled(code.to_string(), sty));
     }
@@ -479,30 +453,22 @@ fn render_hint(state: &ChordState, typed: usize) -> Line<'static> {
             Span::styled(" cancel", styles::overlay_desc_style()),
         ]);
     }
-    let remaining_dots = state.max_code_len.saturating_sub(typed);
-    Line::from(vec![
-        Span::styled(
-            state.input.clone(),
-            Style::default()
-                .fg(styles::magenta())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            "\u{00B7}".repeat(remaining_dots),
-            Style::default()
-                .fg(styles::yellow())
-                .add_modifier(Modifier::BOLD),
-        ),
+    Line::from(typed_hint(
+        &state.input,
+        state.max_code_len.saturating_sub(typed),
+    ))
+}
+
+/// What has been typed, a dot per character still owed, and the way out.
+pub fn typed_hint(input: &str, remaining_dots: usize) -> Vec<Span<'static>> {
+    let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+    vec![
+        Span::styled(input.to_string(), bold(styles::magenta())),
+        Span::styled("\u{00B7}".repeat(remaining_dots), bold(styles::yellow())),
         Span::raw("  "),
         Span::styled("Bksp", styles::overlay_key_style()),
         Span::styled(" undo  ", styles::overlay_desc_style()),
         Span::styled("Esc", styles::overlay_key_style()),
         Span::styled(" cancel", styles::overlay_desc_style()),
-    ])
-}
-
-fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
-    let x = r.x + r.width.saturating_sub(width) / 2;
-    let y = r.y + r.height.saturating_sub(height) / 2;
-    Rect::new(x, y, width.min(r.width), height.min(r.height))
+    ]
 }

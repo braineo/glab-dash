@@ -7,7 +7,7 @@ use crate::cmd::{Cmd, EventResult};
 use crate::keybindings::KeyAction;
 
 use super::item_actions;
-use super::{AppCtx, AppData, Overlay, UiState};
+use super::{AppCtx, AppData, AsyncMsg, Overlay, UiState};
 
 use crate::binding_group;
 
@@ -23,177 +23,131 @@ binding_group! {
     }
 }
 
-pub trait MrActions {
-    fn handle_action_key(
-        &self,
-        action: KeyAction,
-        ctx: &AppCtx,
-        data: &AppData,
-        ui: &mut UiState,
-    ) -> EventResult;
-    fn update_labels(
-        &mut self,
-        labels: &[String],
-        all_labels: &[ProjectLabel],
-        ctx: &AppCtx,
-        ui: &mut UiState,
-    );
-    fn update_assignee(&mut self, username: &str, ctx: &AppCtx, ui: &mut UiState);
-    fn resolve_thread(&self, ctx: &AppCtx, ui: &mut UiState);
+pub fn handle_action_key(
+    mr: &MergeRequest,
+    action: KeyAction,
+    ctx: &AppCtx,
+    data: &AppData,
+    ui: &mut UiState,
+) -> EventResult {
+    match action {
+        KeyAction::ToggleState => confirm(mr, ui, "Close", Some("closed"), |project, iid| {
+            Cmd::SpawnCloseMr { project, iid }
+        }),
+        KeyAction::ResolveThread => {
+            resolve_thread(mr, ctx, ui);
+        }
+        KeyAction::Approve => confirm(mr, ui, "Approve", None, |project, iid| {
+            Cmd::SpawnApproveMr { project, iid }
+        }),
+        KeyAction::Merge => confirm(mr, ui, "Merge", Some("merged"), |project, iid| {
+            Cmd::SpawnMergeMr { project, iid }
+        }),
+        _ => return item_actions::handle_key(action, mr, ctx, data, ui),
+    }
+    EventResult::Consumed
 }
 
-impl MrActions for MergeRequest {
-    fn handle_action_key(
-        &self,
-        action: KeyAction,
-        ctx: &AppCtx,
-        data: &AppData,
-        ui: &mut UiState,
-    ) -> EventResult {
-        match action {
-            KeyAction::ToggleState => {
-                let project = self.project_path().to_string();
-                let iid = self.iid.clone();
-                ui.overlay = Overlay::Confirm {
-                    title: "Close MR".to_string(),
-                    message: format!("Close MR !{iid}?"),
-                    on_accept: Some(Box::new(move |app| {
-                        if let Some(pos) = app
-                            .data
-                            .mrs
-                            .iter()
-                            .position(|m| m.project_path() == project && m.iid == iid)
-                        {
-                            app.data.mrs[pos].state = "closed".to_string();
-                            app.data.mrs[pos].updated_at = chrono::Utc::now();
-                            app.ui.dirty.mrs = true;
-                            app.ui.pending_cmds.push(Cmd::PersistMrs);
-                        }
-                        app.ui.pending_cmds.push(Cmd::SpawnCloseMr { project, iid });
-                    })),
-                };
-            }
-            KeyAction::ResolveThread => {
-                self.resolve_thread(ctx, ui);
-            }
-            KeyAction::Approve => {
-                let project = self.project_path().to_string();
-                let iid = self.iid.clone();
-                ui.overlay = Overlay::Confirm {
-                    title: "Approve MR".to_string(),
-                    message: format!("Approve MR !{iid}?"),
-                    on_accept: Some(Box::new(move |app| {
-                        app.ui
-                            .pending_cmds
-                            .push(Cmd::SpawnApproveMr { project, iid });
-                    })),
-                };
-            }
-            KeyAction::Merge => {
-                let project = self.project_path().to_string();
-                let iid = self.iid.clone();
-                ui.overlay = Overlay::Confirm {
-                    title: "Merge MR".to_string(),
-                    message: format!("Merge MR !{iid}?"),
-                    on_accept: Some(Box::new(move |app| {
-                        if let Some(pos) = app
-                            .data
-                            .mrs
-                            .iter()
-                            .position(|m| m.project_path() == project && m.iid == iid)
-                        {
-                            app.data.mrs[pos].state = "merged".to_string();
-                            app.data.mrs[pos].updated_at = chrono::Utc::now();
-                            app.ui.dirty.mrs = true;
-                            app.ui.pending_cmds.push(Cmd::PersistMrs);
-                        }
-                        app.ui.pending_cmds.push(Cmd::SpawnMergeMr { project, iid });
-                    })),
-                };
-            }
-            _ => return item_actions::handle_key(action, self, ctx, data, ui),
+pub fn update_labels(
+    mr: &mut MergeRequest,
+    labels: &[String],
+    all_labels: &[ProjectLabel],
+    ctx: &AppCtx,
+    ui: &mut UiState,
+) {
+    mr.labels = labels.to_vec();
+    let project = mr.project_path().to_string();
+    let iid = mr.iid.clone();
+    // The mutation takes label GIDs; a title with no match is dropped.
+    let label_ids: Vec<u64> = labels
+        .iter()
+        .filter_map(|name| all_labels.iter().find(|l| l.name == *name).map(|l| l.id))
+        .collect();
+    ctx.spawn(|client| async move {
+        AsyncMsg::MrUpdated(client.set_mr_labels(&project, &iid, &label_ids).await)
+    });
+    ui.dirty.mrs = true;
+}
+
+/// `mergeRequestSetAssignees` takes usernames, so no lookup is needed.
+pub fn update_assignee(mr: &mut MergeRequest, username: &str, ctx: &AppCtx, ui: &mut UiState) {
+    mr.assignees = vec![User {
+        id: String::new(),
+        username: username.to_string(),
+    }];
+
+    let project = mr.project_path().to_string();
+    let iid = mr.iid.clone();
+    let usernames = vec![username.to_string()];
+    ctx.spawn(|client| async move {
+        AsyncMsg::MrUpdated(client.set_mr_assignees(&project, &iid, &usernames).await)
+    });
+    ui.dirty.mrs = true;
+}
+
+/// Re-lists the threads afterwards, so the view shows what the server
+/// settled on.
+pub fn resolve_thread(mr: &MergeRequest, ctx: &AppCtx, ui: &mut UiState) {
+    let Some(thread) = ui
+        .views
+        .mr_detail
+        .conversation
+        .thread_at_cursor(&ui.views.mr_detail.body)
+    else {
+        return;
+    };
+    if !thread.resolvable() {
+        ui.error = Some("That thread cannot be resolved".to_string());
+        return;
+    }
+    let discussion = thread.id.clone();
+    let resolved = !thread.resolved();
+
+    let project = mr.project_path().to_string();
+    let iid = mr.iid.clone();
+    ui.loading = true;
+    ctx.spawn(|client| async move {
+        if let Err(e) = client
+            .resolve_discussion(&project, &iid, &discussion, resolved)
+            .await
+        {
+            return AsyncMsg::ActionDone(Err(e));
         }
-        EventResult::Consumed
-    }
-
-    fn update_labels(
-        &mut self,
-        labels: &[String],
-        all_labels: &[ProjectLabel],
-        ctx: &AppCtx,
-        ui: &mut UiState,
-    ) {
-        self.labels = labels.to_vec();
-        let project = self.project_path().to_string();
-        let iid = self.iid.clone();
-        // The mutation takes label GIDs; a title with no match is dropped.
-        let label_ids: Vec<u64> = labels
-            .iter()
-            .filter_map(|name| all_labels.iter().find(|l| l.name == *name).map(|l| l.id))
-            .collect();
-        let client = ctx.client.clone();
-        let tx = ctx.async_tx.clone();
-        tokio::spawn(async move {
-            let result = client.set_mr_labels(&project, &iid, &label_ids).await;
-            let _ = tx.send(super::AsyncMsg::MrUpdated(result));
-        });
-        ui.dirty.mrs = true;
-    }
-
-    /// `mergeRequestSetAssignees` takes usernames, so no lookup is needed.
-    fn update_assignee(&mut self, username: &str, ctx: &AppCtx, ui: &mut UiState) {
-        self.assignees = vec![User {
-            id: String::new(),
-            username: username.to_string(),
-        }];
-
-        let project = self.project_path().to_string();
-        let iid = self.iid.clone();
-        let client = ctx.client.clone();
-        let tx = ctx.async_tx.clone();
-        let usernames = vec![username.to_string()];
-        tokio::spawn(async move {
-            let result = client.set_mr_assignees(&project, &iid, &usernames).await;
-            let _ = tx.send(super::AsyncMsg::MrUpdated(result));
-        });
-        ui.dirty.mrs = true;
-    }
-
-    /// Re-lists the threads afterwards, so the view shows what the server
-    /// settled on.
-    fn resolve_thread(&self, ctx: &AppCtx, ui: &mut UiState) {
-        let Some(thread) = ui
-            .views
-            .mr_detail
-            .conversation
-            .thread_at_cursor(&ui.views.mr_detail.body)
-        else {
-            return;
-        };
-        if !thread.resolvable() {
-            ui.error = Some("That thread cannot be resolved".to_string());
-            return;
-        }
-        let discussion = thread.id.clone();
-        let resolved = !thread.resolved();
-
-        let client = ctx.client.clone();
-        let tx = ctx.async_tx.clone();
-        let project = self.project_path().to_string();
-        let iid = self.iid.clone();
-        ui.loading = true;
-        tokio::spawn(async move {
-            if let Err(e) = client
-                .resolve_discussion(&project, &iid, &discussion, resolved)
-                .await
-            {
-                let _ = tx.send(super::AsyncMsg::ActionDone(Err(e)));
-                return;
-            }
-            let discussions = client
+        AsyncMsg::DiscussionsLoaded(
+            client
                 .list_discussions(ItemKind::MergeRequest, &project, &iid)
-                .await;
-            let _ = tx.send(super::AsyncMsg::DiscussionsLoaded(discussions));
-        });
-    }
+                .await,
+        )
+    });
+}
+
+/// `optimistic` is the state shown until the server answers.
+fn confirm(
+    mr: &MergeRequest,
+    ui: &mut UiState,
+    verb: &'static str,
+    optimistic: Option<&'static str>,
+    cmd: fn(String, String) -> Cmd,
+) {
+    let project = mr.project_path().to_string();
+    let iid = mr.iid.clone();
+    ui.overlay = Overlay::Confirm {
+        title: format!("{verb} MR"),
+        message: format!("{verb} MR !{iid}?"),
+        on_accept: Some(Box::new(move |app| {
+            if let Some(state) = optimistic
+                && let Some(pos) = app
+                    .data
+                    .mrs
+                    .iter()
+                    .position(|m| m.project_path() == project && m.iid == iid)
+            {
+                app.data.mrs[pos].state = state.to_string();
+                app.data.mrs[pos].updated_at = chrono::Utc::now();
+                app.ui.dirty.mrs = true;
+                app.ui.pending_cmds.push(Cmd::PersistMrs);
+            }
+            app.ui.pending_cmds.push(cmd(project, iid));
+        })),
+    };
 }

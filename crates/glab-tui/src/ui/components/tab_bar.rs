@@ -59,28 +59,24 @@ pub fn render(frame: &mut Frame, area: Rect, current_view: View) {
         if is_active {
             spans.push(Span::styled(
                 format!(" {} ", tab.icon),
-                Style::default()
-                    .fg(styles::cyan())
+                styles::fg(styles::cyan())
                     .bg(styles::highlight())
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
                 format!("{} ", tab.label),
-                Style::default()
-                    .fg(styles::text_bright())
+                styles::fg(styles::text_bright())
                     .bg(styles::highlight())
                     .add_modifier(Modifier::BOLD),
             ));
         } else {
             spans.push(Span::styled(
                 format!(" {} ", tab.icon),
-                Style::default()
-                    .fg(styles::text_dim())
-                    .bg(styles::surface()),
+                styles::fg(styles::text_dim()).bg(styles::surface()),
             ));
             spans.push(Span::styled(
                 format!("{}:{} ", tab.key, tab.label),
-                Style::default().fg(styles::text()).bg(styles::surface()),
+                styles::fg(styles::text()).bg(styles::surface()),
             ));
         }
     }

@@ -1,18 +1,12 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::Overlay;
 use crate::binding_group;
-use crate::cmd::{Effects, EventResult};
-use crate::keybindings::KeyAction;
-use crate::ui::components::conversation::{self, Conversation};
-use crate::ui::components::detail_body::DetailBody;
-use crate::ui::components::related;
 use crate::ui::styles;
-use crate::ui::views::DetailCtx;
+use crate::ui::views::DetailState;
 use glab_core::domain::RelatedItem;
 use glab_core::domain::{Issue, Item};
 
@@ -25,48 +19,7 @@ binding_group! {
     }
 }
 
-#[derive(Default)]
-pub struct IssueDetailState {
-    /// A snapshot, not keys to look one up by: a refresh drops a closed issue
-    /// from `data.issues` while its detail is still on screen.
-    pub issue: Option<Issue>,
-    pub body: DetailBody,
-    pub conversation: Conversation,
-}
-
-impl IssueDetailState {
-    pub fn handle_key(
-        &mut self,
-        action: Option<KeyAction>,
-        cx: &DetailCtx<'_>,
-        overlay: &mut Overlay,
-        fx: &mut Effects<'_>,
-    ) -> EventResult {
-        let Some(action) = action else {
-            return EventResult::Bubble;
-        };
-        if self.body.handle_key(action) {
-            return EventResult::Consumed;
-        }
-        if related::handle_key(action, cx, &self.body, overlay, fx).handled() {
-            return EventResult::Consumed;
-        }
-        self.conversation
-            .handle_key(action, &mut self.body, overlay)
-    }
-
-    pub fn reset(&mut self) {
-        self.issue = None;
-        self.body = DetailBody::default();
-        self.conversation.reset();
-    }
-
-    pub fn open(&mut self, issue: Issue) {
-        self.reset();
-        self.issue = Some(issue);
-        self.conversation.loading = true;
-    }
-}
+pub type IssueDetailState = DetailState<Issue>;
 
 pub fn render(
     frame: &mut Frame,
@@ -78,14 +31,7 @@ pub fn render(
 ) {
     let chunks = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
     render_header(frame, chunks[0], item, ctx);
-
-    let width = usize::from(chunks[1].width);
-    state.body.begin();
-    state.body.description(item.description.as_deref(), width);
-    related::push(&mut state.body, related, width);
-    conversation::push(&mut state.body, &state.conversation, width);
-    state.body.render(frame, chunks[1]);
-    conversation::render_sticky_head(frame, chunks[1], &state.conversation, &state.body);
+    state.render_body(frame, chunks[1], item.description.as_deref(), related);
 }
 
 /// A field with nothing to say is left out rather than printed as "none".
@@ -97,27 +43,16 @@ fn render_header(frame: &mut Frame, area: Rect, item: &Issue, ctx: &crate::ui::R
             styles::status_style(status),
         )
     } else {
-        let icon = match item.state.as_str() {
-            "opened" => styles::ICON_OPEN,
-            "closed" => styles::ICON_CLOSED,
-            _ => " ",
-        };
+        let icon = styles::state_icon(&item.state);
         (icon, item.state.clone(), styles::state_style(&item.state))
     };
 
     let title = Line::from(vec![
         Span::styled(
             format!(" #{}  ", item.iid),
-            Style::default()
-                .fg(styles::text_dim())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::text_dim()),
         ),
-        Span::styled(
-            item.title.clone(),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(item.title.clone(), styles::bold(styles::text_bright())),
     ]);
 
     let mut meta = vec![
@@ -128,7 +63,7 @@ fn render_header(frame: &mut Frame, area: Rect, item: &Issue, ctx: &crate::ui::R
         meta.push(styles::chip_sep());
         meta.push(Span::styled(
             format!("@{}", author.username),
-            Style::default().fg(styles::text()),
+            styles::fg(styles::text()),
         ));
     }
     let assignees: Vec<&str> = item.assignees.iter().map(|a| a.username.as_str()).collect();
@@ -139,7 +74,7 @@ fn render_header(frame: &mut Frame, area: Rect, item: &Issue, ctx: &crate::ui::R
         ));
         meta.push(Span::styled(
             format!("@{}", assignees.join(" @")),
-            Style::default().fg(styles::text_bright()),
+            styles::fg(styles::text_bright()),
         ));
     }
     meta.push(styles::chip_sep());

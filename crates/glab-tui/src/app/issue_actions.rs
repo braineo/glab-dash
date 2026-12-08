@@ -9,7 +9,7 @@ use glab_core::domain::{
 };
 
 use super::item_actions;
-use super::{AppCtx, AppData, Overlay, UiState};
+use super::{AppCtx, AppData, AsyncMsg, Overlay, UiState};
 
 use crate::binding_group;
 
@@ -25,150 +25,114 @@ binding_group! {
     }
 }
 
-pub trait IssueActions {
-    fn handle_action_key(
-        &self,
-        action: KeyAction,
-        ctx: &AppCtx,
-        data: &AppData,
-        ui: &mut UiState,
-    ) -> EventResult;
-    fn update_labels(
-        &mut self,
-        labels: &[String],
-        all_labels: &[ProjectLabel],
-        ctx: &AppCtx,
-        ui: &mut UiState,
-    );
-    fn update_assignee(&mut self, username: &str, ctx: &AppCtx, ui: &mut UiState);
+pub fn handle_action_key(
+    issue: &Issue,
+    action: KeyAction,
+    ctx: &AppCtx,
+    data: &AppData,
+    ui: &mut UiState,
+) -> EventResult {
+    match action {
+        KeyAction::OpenBrowser => {
+            let _ = open::that_detached(&issue.web_url);
+        }
+        KeyAction::SetStatus => {
+            fetch_or_show_status_chord(
+                issue.project_path(),
+                &issue.id,
+                &issue.iid,
+                false,
+                ctx,
+                data,
+                ui,
+            );
+        }
+        KeyAction::ToggleState => {
+            fetch_or_show_status_chord(
+                issue.project_path(),
+                &issue.id,
+                &issue.iid,
+                true,
+                ctx,
+                data,
+                ui,
+            );
+        }
+        // GitLab resolves merge request threads only.
+        KeyAction::ResolveThread => {
+            ui.error = Some("GitLab does not support resolving issue threads".to_string());
+        }
+        KeyAction::MoveIteration => {
+            show_iteration_chord(&issue.id, data, ui);
+        }
+        _ => return item_actions::handle_key(action, issue, ctx, data, ui),
+    }
+    EventResult::Consumed
 }
 
-impl IssueActions for Issue {
-    fn handle_action_key(
-        &self,
-        action: KeyAction,
-        ctx: &AppCtx,
-        data: &AppData,
-        ui: &mut UiState,
-    ) -> EventResult {
-        match action {
-            KeyAction::OpenBrowser => {
-                let _ = open::that_detached(&self.web_url);
-            }
-            KeyAction::SetStatus => {
-                fetch_or_show_status_chord(
-                    self.project_path(),
-                    &self.id,
-                    &self.iid,
-                    false,
-                    ctx,
-                    data,
-                    ui,
-                );
-            }
-            KeyAction::ToggleState => {
-                fetch_or_show_status_chord(
-                    self.project_path(),
-                    &self.id,
-                    &self.iid,
-                    true,
-                    ctx,
-                    data,
-                    ui,
-                );
-            }
-            // GitLab resolves merge request threads only.
-            KeyAction::ResolveThread => {
-                ui.error = Some("GitLab does not support resolving issue threads".to_string());
-            }
-            KeyAction::MoveIteration => {
-                show_iteration_chord(&self.id, data, ui);
-            }
-            _ => return item_actions::handle_key(action, self, ctx, data, ui),
+pub fn update_labels(
+    issue: &mut Issue,
+    labels: &[String],
+    all_labels: &[ProjectLabel],
+    ctx: &AppCtx,
+    ui: &mut UiState,
+) {
+    let old_labels = &issue.labels;
+    let new_set: std::collections::HashSet<&str> = labels.iter().map(String::as_str).collect();
+    let old_set: std::collections::HashSet<&str> = old_labels.iter().map(String::as_str).collect();
+
+    let label_id =
+        |name: &str| -> Option<u64> { all_labels.iter().find(|l| l.name == name).map(|l| l.id) };
+
+    let add_gids: Vec<String> = new_set
+        .difference(&old_set)
+        .filter_map(|name| label_id(name))
+        .map(|id| format!("gid://gitlab/Label/{id}"))
+        .collect();
+    let remove_gids: Vec<String> = old_set
+        .difference(&new_set)
+        .filter_map(|name| label_id(name))
+        .map(|id| format!("gid://gitlab/Label/{id}"))
+        .collect();
+
+    issue.labels = labels.to_vec();
+    let issue_id = issue.id.clone();
+    let input = serde_json::json!({
+        "labelsWidget": {
+            "addLabelIds": add_gids,
+            "removeLabelIds": remove_gids,
         }
-        EventResult::Consumed
-    }
+    });
+    ctx.spawn(|client| async move {
+        AsyncMsg::IssueUpdated(client.update_issue(&issue_id, input).await)
+    });
+    ui.dirty.issues = true;
+}
 
-    fn update_labels(
-        &mut self,
-        labels: &[String],
-        all_labels: &[ProjectLabel],
-        ctx: &AppCtx,
-        ui: &mut UiState,
-    ) {
-        let old_labels = &self.labels;
-        let new_set: std::collections::HashSet<&str> = labels.iter().map(String::as_str).collect();
-        let old_set: std::collections::HashSet<&str> =
-            old_labels.iter().map(String::as_str).collect();
+pub fn update_assignee(issue: &mut Issue, username: &str, ctx: &AppCtx, ui: &mut UiState) {
+    let placeholder = User {
+        id: String::new(),
+        username: username.to_string(),
+    };
+    issue.assignees = vec![placeholder];
 
-        let label_id = |name: &str| -> Option<u64> {
-            all_labels.iter().find(|l| l.name == name).map(|l| l.id)
-        };
-
-        let add_gids: Vec<String> = new_set
-            .difference(&old_set)
-            .filter_map(|name| label_id(name))
-            .map(|id| format!("gid://gitlab/Label/{id}"))
-            .collect();
-        let remove_gids: Vec<String> = old_set
-            .difference(&new_set)
-            .filter_map(|name| label_id(name))
-            .map(|id| format!("gid://gitlab/Label/{id}"))
-            .collect();
-
-        self.labels = labels.to_vec();
-        let issue_id = self.id.clone();
-        let input = serde_json::json!({
-            "labelsWidget": {
-                "addLabelIds": add_gids,
-                "removeLabelIds": remove_gids,
-            }
-        });
-        let client = ctx.client.clone();
-        let tx = ctx.async_tx.clone();
-        tokio::spawn(async move {
-            let result = client.update_issue(&issue_id, input).await;
-            let _ = tx.send(super::AsyncMsg::IssueUpdated(result));
-        });
-        ui.dirty.issues = true;
-    }
-
-    fn update_assignee(&mut self, username: &str, ctx: &AppCtx, ui: &mut UiState) {
-        let placeholder = User {
-            id: String::new(),
-            username: username.to_string(),
-        };
-        self.assignees = vec![placeholder];
-
-        let issue_id = self.id.clone();
-        let client = ctx.client.clone();
-        let tx = ctx.async_tx.clone();
-        let username = username.to_string();
-        tokio::spawn(async move {
-            let users = client.search_users(&username).await;
-            match users {
-                Ok(users) => {
-                    if let Some(user) = users.first() {
-                        let input = serde_json::json!({
-                            "assigneesWidget": {
-                                "assigneeIds": [user.id]
-                            }
-                        });
-                        let result = client.update_issue(&issue_id, input).await;
-                        let _ = tx.send(super::AsyncMsg::IssueUpdated(result));
-                    } else {
-                        let _ = tx.send(super::AsyncMsg::ActionDone(Err(anyhow::anyhow!(
-                            "User '{username}' not found"
-                        ))));
-                    }
+    let issue_id = issue.id.clone();
+    let username = username.to_string();
+    ctx.spawn(|client| async move {
+        match client.search_users(&username).await {
+            Ok(users) => match users.first() {
+                Some(user) => {
+                    let input = serde_json::json!({
+                        "assigneesWidget": { "assigneeIds": [user.id] }
+                    });
+                    AsyncMsg::IssueUpdated(client.update_issue(&issue_id, input).await)
                 }
-                Err(e) => {
-                    let _ = tx.send(super::AsyncMsg::ActionDone(Err(e)));
-                }
-            }
-        });
-        ui.dirty.issues = true;
-    }
+                None => AsyncMsg::ActionDone(Err(anyhow::anyhow!("User '{username}' not found"))),
+            },
+            Err(e) => AsyncMsg::ActionDone(Err(e)),
+        }
+    });
+    ui.dirty.issues = true;
 }
 
 fn fetch_or_show_status_chord(
@@ -186,17 +150,13 @@ fn fetch_or_show_status_chord(
         build_status_chord(project, issue_id, iid, close_only, statuses, data, ui);
         return;
     }
-    let client = ctx.client.clone();
-    let tx = ctx.async_tx.clone();
     let project = project.to_string();
     let issue_id = issue_id.to_string();
     let iid = iid.to_string();
     ui.loading = true;
-    tokio::spawn(async move {
+    ctx.spawn(|client| async move {
         let result = client.fetch_work_item_statuses(&project).await;
-        let _ = tx.send(super::AsyncMsg::StatusesLoaded(
-            result, project, issue_id, iid, close_only,
-        ));
+        AsyncMsg::StatusesLoaded(result, project, issue_id, iid, close_only)
     });
 }
 
@@ -236,7 +196,7 @@ pub fn build_status_chord(
 
     let project_owned = project.to_string();
 
-    if close_only {
+    let (title, options): (_, Vec<(String, String)>) = if close_only {
         let mut close_items: Vec<(usize, StatusCategory)> = statuses
             .iter()
             .enumerate()
@@ -256,68 +216,58 @@ pub fn build_status_chord(
 
         close_items.sort_by_key(|(_, category)| u8::from(category.is_canceled()));
 
-        let options: Vec<(String, String)> = close_items
-            .iter()
-            .map(|&(i, _)| (all_codes[i].clone(), all_names[i].clone()))
-            .collect();
-        let max_code_len = options.iter().map(|(c, _)| c.len()).max().unwrap_or(1);
-
-        ui.overlay = Overlay::Chord {
-            state: chord_popup::ChordState::from_options("Close As", options, max_code_len)
-                .with_kind(chord_popup::ChordKind::Status),
-            on_complete: Box::new(move |value, app| {
-                app.set_issue_status(&project_owned, &issue_id_owned, &iid_owned, &value);
-            }),
-        };
+        (
+            "Close As",
+            close_items
+                .iter()
+                .map(|&(i, _)| (all_codes[i].clone(), all_names[i].clone()))
+                .collect(),
+        )
     } else {
-        let options: Vec<(String, String)> = all_codes
-            .into_iter()
-            .zip(all_names)
-            .filter(|(code, _)| !code.is_empty())
-            .collect();
-        let max_code_len = options.iter().map(|(c, _)| c.len()).max().unwrap_or(1);
+        (
+            "Set Status",
+            all_codes
+                .into_iter()
+                .zip(all_names)
+                .filter(|(code, _)| !code.is_empty())
+                .collect(),
+        )
+    };
+    let max_code_len = options.iter().map(|(c, _)| c.len()).max().unwrap_or(1);
 
-        ui.overlay = Overlay::Chord {
-            state: chord_popup::ChordState::from_options("Set Status", options, max_code_len)
-                .with_kind(chord_popup::ChordKind::Status),
-            on_complete: Box::new(move |value, app| {
-                app.set_issue_status(&project_owned, &issue_id_owned, &iid_owned, &value);
-            }),
-        };
-    }
+    ui.overlay = Overlay::Chord {
+        state: chord_popup::ChordState::from_options(title, options, max_code_len)
+            .with_kind(chord_popup::ChordKind::Status),
+        on_complete: Box::new(move |value, app| {
+            app.set_issue_status(&project_owned, &issue_id_owned, &iid_owned, &value);
+        }),
+    };
 }
 
 pub fn show_close_reopen_confirm(issue_id: &str, iid: &str, item_state: &str, ui: &mut UiState) {
     let issue_id = issue_id.to_string();
-    if item_state == "opened" {
-        ui.overlay = Overlay::Confirm {
-            title: "Close Issue".to_string(),
-            message: format!("Close issue #{iid}?"),
-            on_accept: Some(Box::new(move |app| {
-                if let Some(pos) = app.data.issues.iter().position(|i| i.id == issue_id) {
-                    app.data.issues[pos].state = "closed".to_string();
-                    app.data.issues[pos].updated_at = chrono::Utc::now();
-                    app.ui.dirty.issues = true;
-                    app.ui.pending_cmds.push(Cmd::PersistIssues);
-                }
-                app.ui.pending_cmds.push(Cmd::SpawnCloseIssue { issue_id });
-            })),
-        };
+    let (verb, new_state) = if item_state == "opened" {
+        ("Close", "closed")
     } else {
-        ui.overlay = Overlay::Confirm {
-            title: "Reopen Issue".to_string(),
-            message: format!("Reopen issue #{iid}?"),
-            on_accept: Some(Box::new(move |app| {
-                if let Some(pos) = app.data.issues.iter().position(|i| i.id == issue_id) {
-                    app.data.issues[pos].state = "opened".to_string();
-                    app.data.issues[pos].updated_at = chrono::Utc::now();
-                    app.ui.dirty.issues = true;
-                    app.ui.pending_cmds.push(Cmd::PersistIssues);
-                }
-                app.ui.pending_cmds.push(Cmd::SpawnReopenIssue { issue_id });
-            })),
-        };
-    }
+        ("Reopen", "opened")
+    };
+    ui.overlay = Overlay::Confirm {
+        title: format!("{verb} Issue"),
+        message: format!("{verb} issue #{iid}?"),
+        on_accept: Some(Box::new(move |app| {
+            if let Some(pos) = app.data.issues.iter().position(|i| i.id == issue_id) {
+                app.data.issues[pos].state = new_state.to_string();
+                app.data.issues[pos].updated_at = chrono::Utc::now();
+                app.ui.dirty.issues = true;
+                app.ui.pending_cmds.push(Cmd::PersistIssues);
+            }
+            app.ui.pending_cmds.push(if new_state == "closed" {
+                Cmd::SpawnCloseIssue { issue_id }
+            } else {
+                Cmd::SpawnReopenIssue { issue_id }
+            });
+        })),
+    };
 }
 
 fn show_iteration_chord(issue_id: &str, data: &AppData, ui: &mut UiState) {

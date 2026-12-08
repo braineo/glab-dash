@@ -8,8 +8,8 @@ use crate::keybindings::{self, KeyAction};
 use crate::ui::components::picker;
 use crate::ui::views::{DetailCtx, Views};
 
-use super::issue_actions::{self, IssueActions};
-use super::mr_actions::{self, MrActions};
+use super::issue_actions;
+use super::mr_actions;
 use super::{App, FocusedItem, Overlay, View};
 
 binding_group! {
@@ -105,7 +105,7 @@ impl App {
                 let Some(issue) = super::issue_by_id(&self.data, id) else {
                     return EventResult::Bubble;
                 };
-                issue.handle_action_key(action, &self.ctx, &self.data, &mut self.ui)
+                issue_actions::handle_action_key(issue, action, &self.ctx, &self.data, &mut self.ui)
             }
             FocusedItem::Mr { project, iid } => {
                 let Some(mr) = self
@@ -116,7 +116,7 @@ impl App {
                 else {
                     return EventResult::Bubble;
                 };
-                mr.handle_action_key(action, &self.ctx, &self.data, &mut self.ui)
+                mr_actions::handle_action_key(mr, action, &self.ctx, &self.data, &mut self.ui)
             }
         }
     }
@@ -132,7 +132,7 @@ impl App {
             View::IssueList => ui.views.issue_list.handle_key(key, action, &mut fx),
             View::MrList => ui.views.mr_list.handle_key(key, action, &mut fx),
             View::IssueDetail => {
-                let Some(issue) = ui.views.issue_detail.issue.as_ref() else {
+                let Some(issue) = ui.views.issue_detail.item.as_ref() else {
                     return EventResult::Bubble;
                 };
                 let related = data
@@ -145,7 +145,7 @@ impl App {
                     .handle_key(action, &cx, &mut ui.overlay, &mut fx)
             }
             View::MrDetail => {
-                let Some(mr) = ui.views.mr_detail.mr.as_ref() else {
+                let Some(mr) = ui.views.mr_detail.item.as_ref() else {
                     return EventResult::Bubble;
                 };
                 let related = data
