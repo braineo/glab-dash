@@ -342,9 +342,13 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
     }
 }
 
+/// The children, not `node`: the link and image arms call this on their own
+/// node, which would recurse forever.
 fn plain_text<'a>(node: &'a AstNode<'a>, ctx: &mut InlineCtx) -> String {
     let mut spans = Vec::new();
-    collect_inline(node, &mut spans, ctx);
+    for child in node.children() {
+        collect_inline(child, &mut spans, ctx);
+    }
     spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
@@ -440,6 +444,16 @@ mod tests {
         ));
         assert_eq!(rendered[0], "    \u{2022} the first bullet is long");
         assert_eq!(rendered[1], "      enough that it has to wrap");
+    }
+
+    #[test]
+    fn a_link_and_an_image_show_their_text() {
+        let rendered = rows(&render(
+            "see [the docs](https://x.io) ![a chart](c.png)",
+            "",
+            80,
+        ));
+        assert_eq!(rendered[0], "see the docs (https://x.io) [a chart]");
     }
 
     #[test]
