@@ -12,6 +12,7 @@ use glab_core::domain::{Issue, Item};
 use glab_core::filter::matches_issue;
 use glab_core::sort;
 use glab_core::sort::label_order::LabelOrders;
+use glab_core::team::Scope;
 
 #[derive(Default)]
 pub struct IssueListState {
@@ -31,12 +32,13 @@ impl IssueListState {
         list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
-    pub fn apply_filters(&mut self, issues: &[Issue], me: &str, label_orders: &LabelOrders) {
+    pub fn apply_filters(&mut self, issues: &[Issue], scope: Scope, label_orders: &LabelOrders) {
         let anchor = self.list.anchor(issues);
         self.list.indices = issues
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches_issue(item, &self.filter.conditions, me))
+            .filter(|(_, item)| scope.owns_issue(item))
+            .filter(|(_, item)| matches_issue(item, &self.filter.conditions, scope.me))
             .filter(|(_, item)| self.filter.fuzzy_matches(&list_model::issue_haystack(item)))
             .map(|(i, _)| i)
             .collect();

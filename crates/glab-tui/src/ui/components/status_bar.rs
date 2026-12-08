@@ -30,6 +30,7 @@ pub struct StatusBarProps<'a> {
     pub error: Option<&'a str>,
     pub last_fetched_at: Option<u64>,
     pub last_fetch_ms: Option<u64>,
+    pub background: Option<String>,
     pub hints: &'a [(&'a str, &'a str)],
 }
 
@@ -80,6 +81,17 @@ pub fn render(frame: &mut Frame, area: Rect, props: &StatusBarProps) {
             .map_or(String::new(), |ms| format!(" {ms}ms"));
         spans.push(Span::styled(
             format!(" ({}{duration_str})", format_age(age)),
+            styles::help_desc_style(),
+        ));
+    }
+
+    if let Some(background) = &props.background {
+        spans.push(Span::styled(
+            styles::ICON_SEPARATOR,
+            styles::help_desc_style(),
+        ));
+        spans.push(Span::styled(
+            format!("{} {background}", styles::ICON_LOADING),
             styles::help_desc_style(),
         ));
     }

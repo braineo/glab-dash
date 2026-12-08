@@ -9,7 +9,7 @@ use glab_core::filter::FilterCondition;
 use glab_core::kanban::KanbanColumn;
 use glab_core::sort::SortSpec;
 use glab_core::sort::label_order::LabelOrders;
-use glab_core::team::Team;
+use glab_core::team::{Scope, Team};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -142,6 +142,13 @@ impl Config {
         members.sort();
         members.dedup();
         members
+    }
+
+    pub fn scope(&self, team: Option<usize>) -> Scope<'_> {
+        Scope {
+            team: team.and_then(|i| self.teams.get(i)),
+            me: &self.me,
+        }
     }
 
     /// `None` spans every team's.

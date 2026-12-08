@@ -1,6 +1,20 @@
 use crate::domain::{Issue, Item, MergeRequest, User};
 use serde::{Deserialize, Serialize};
 
+/// The issues the active team owns; `None` is every team.  Every issue view
+/// filters through it rather than keeping its own copy.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    pub team: Option<&'a Team>,
+    pub me: &'a str,
+}
+
+impl Scope<'_> {
+    pub fn owns_issue(&self, item: &Issue) -> bool {
+        self.team.is_none_or(|t| t.owns_issue(item, self.me))
+    }
+}
+
 /// Teams may share `tracking_projects` and are then told apart by members.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

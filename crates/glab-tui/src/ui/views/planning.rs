@@ -10,8 +10,9 @@ use crate::keybindings::KeyAction;
 use crate::ui::views::list_model::{self, ItemList, UserFilter};
 use crate::ui::{RenderCtx, components, styles};
 use glab_config::Config;
-use glab_core::domain::{Issue, Iteration};
+use glab_core::domain::{Issue, Item, Iteration};
 use glab_core::sort::label_order::LabelOrders;
+use glab_core::team::Scope;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlanningLayout {
@@ -149,7 +150,8 @@ impl PlanningViewState {
     }
 
     /// By iteration; each column's own fuzzy search and sort run afterwards.
-    pub fn partition_issues(&mut self, issues: &[Issue], label_orders: &LabelOrders) {
+    /// Open issues only: planning is about work still to do.
+    pub fn partition_issues(&mut self, issues: &[Issue], scope: Scope, label_orders: &LabelOrders) {
         let anchors: Vec<_> = self
             .columns
             .iter()
@@ -167,6 +169,9 @@ impl PlanningViewState {
                 let next_id = self.next_iteration.as_ref().map(|i| i.id.as_str());
 
                 for (i, item) in issues.iter().enumerate() {
+                    if !item.is_open() || !scope.owns_issue(item) {
+                        continue;
+                    }
                     let iter_id = item.iteration.as_ref().map(|it| it.id.as_str());
                     if iter_id == prev_id && prev_id.is_some() {
                         self.columns[0].list.indices.push(i);
@@ -179,6 +184,9 @@ impl PlanningViewState {
             }
             PlanningLayout::TwoColumn => {
                 for (i, item) in issues.iter().enumerate() {
+                    if !item.is_open() || !scope.owns_issue(item) {
+                        continue;
+                    }
                     let iter_id = item.iteration.as_ref().map(|it| it.id.as_str());
                     if iter_id == current_id && current_id.is_some() {
                         self.columns[1].list.indices.push(i);

@@ -45,14 +45,12 @@ impl App {
                     chunks[1],
                     &self.ctx.config,
                     self.ui.active_team,
-                    &self.data.team_issues,
+                    &self.data.issues,
                     &self.data.team_mrs,
                     self.ui.loading,
                     &mut self.ui.views.board,
-                    &self.data.board_issues,
                     current_iter,
                     self.ui.views.health.as_mut(),
-                    &self.data.shadow_work_cache,
                     &self.data.unplanned_work_cache,
                 );
             }
@@ -61,7 +59,7 @@ impl App {
                     frame,
                     chunks[1],
                     &mut self.ui.views.issue_list,
-                    &self.data.team_issues,
+                    &self.data.issues,
                     &ctx,
                 );
             }
@@ -105,7 +103,7 @@ impl App {
                     frame,
                     chunks[1],
                     &mut self.ui.views.planning,
-                    &self.data.team_issues,
+                    &self.data.issues,
                     &self.ctx.config,
                     self.ui.active_team,
                     &ctx,
@@ -133,7 +131,12 @@ impl App {
                 .iter()
                 .map(|c| c.list.len())
                 .sum(),
-            _ => self.data.team_issues.len() + self.data.team_mrs.len(),
+            _ => {
+                let scope = self.ctx.config.scope(self.ui.active_team);
+                let open = self.data.issues.iter();
+                open.filter(|i| i.is_open() && scope.owns_issue(i)).count()
+                    + self.data.team_mrs.len()
+            }
         };
         // The same chain help reads, so a hint names the action the key fires.
         let binding_hints: Vec<(&str, &str)> =
@@ -156,6 +159,7 @@ impl App {
                 error: self.ui.error.as_deref(),
                 last_fetched_at: self.ui.last_fetched_at,
                 last_fetch_ms: self.ui.last_fetch_ms,
+                background: self.closed_sync_progress(),
                 hints,
             },
         );

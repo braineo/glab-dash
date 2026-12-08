@@ -7,7 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 /// All methods are synchronous.
 pub struct Db {
@@ -113,11 +113,17 @@ impl Db {
         }
 
         if version < 4 {
-            // Serves `load_closed_issues_in_iteration`, whose WHERE clause must
-            // repeat this expression verbatim for the planner to use it.
             self.conn.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_issues_closed_iteration
                  ON issues(json_extract(data, '$.iteration.id')) WHERE state = 'closed';",
+            )?;
+        }
+
+        if version < 5 {
+            // Issues are filtered in memory now; nothing queries by these.
+            self.conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_issues_closed;
+                 DROP INDEX IF EXISTS idx_issues_closed_iteration;",
             )?;
         }
 
@@ -222,19 +228,8 @@ impl Db {
         parse_rows(sql, stmt.query_map(params, |row| row.get(0))?)
     }
 
-    pub fn load_issues(&self, state: Option<&str>) -> Result<Vec<Issue>> {
-        self.load(
-            "SELECT data FROM issues WHERE ?1 IS NULL OR state = ?1",
-            params![state],
-        )
-    }
-
-    pub fn load_closed_issues_in_iteration(&self, iteration_id: &str) -> Result<Vec<Issue>> {
-        self.load(
-            "SELECT data FROM issues
-             WHERE state = 'closed' AND json_extract(data, '$.iteration.id') = ?1",
-            params![iteration_id],
-        )
+    pub fn load_issues(&self) -> Result<Vec<Issue>> {
+        self.load("SELECT data FROM issues", [])
     }
 
     pub fn load_mrs(&self, state: Option<&str>) -> Result<Vec<MergeRequest>> {
@@ -267,22 +262,6 @@ impl Db {
             }
         }
         Ok(map)
-    }
-
-    /// Issues closed within a date range, excluding one iteration's.
-    pub fn query_shadow_work(
-        &self,
-        closed_after: &str,
-        closed_before: &str,
-        exclude_iteration_id: Option<&str>,
-    ) -> Result<Vec<Issue>> {
-        // `IS NOT` rather than `!=`: an issue with no iteration stays in.
-        self.load(
-            "SELECT data FROM issues
-             WHERE state = 'closed' AND closed_at >= ?1 AND closed_at <= ?2
-               AND (?3 IS NULL OR json_extract(data, '$.iteration.id') IS NOT ?3)",
-            params![closed_after, closed_before, exclude_iteration_id],
-        )
     }
 
     pub fn set_kv<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
@@ -369,16 +348,8 @@ mod tests {
         let issues = vec![make_issue(1, "opened"), make_issue(2, "closed")];
         db.upsert_issues(&issues).unwrap();
 
-        let all = db.load_issues(None).unwrap();
+        let all = db.load_issues().unwrap();
         assert_eq!(all.len(), 2);
-
-        let opened = db.load_issues(Some("opened")).unwrap();
-        assert_eq!(opened.len(), 1);
-        assert_eq!(opened[0].id, "1");
-
-        let closed = db.load_issues(Some("closed")).unwrap();
-        assert_eq!(closed.len(), 1);
-        assert_eq!(closed[0].id, "2");
     }
 
     #[test]
@@ -420,7 +391,7 @@ mod tests {
         issue.state = "closed".to_string();
         db.upsert_issues(&[issue]).unwrap();
 
-        let all = db.load_issues(None).unwrap();
+        let all = db.load_issues().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].state, "closed");
     }
@@ -475,58 +446,5 @@ mod tests {
         let loaded = db.load_labels().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "bug");
-    }
-
-    #[test]
-    fn closed_issues_are_loaded_by_iteration() {
-        let db = Db::open_in_memory().unwrap();
-        let mut in_iteration = make_issue(1, "closed");
-        in_iteration.iteration = Some(Iteration {
-            id: "it-1".to_string(),
-            title: None,
-            start_date: None,
-            due_date: None,
-            state: "closed".to_string(),
-        });
-        let mut still_open = in_iteration.clone();
-        still_open.id = "3".to_string();
-        still_open.iid = "3".to_string();
-        still_open.state = "opened".to_string();
-        db.upsert_issues(&[in_iteration, make_issue(2, "closed"), still_open])
-            .unwrap();
-
-        let loaded = db.load_closed_issues_in_iteration("it-1").unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].id, "1");
-    }
-
-    #[test]
-    fn test_shadow_work_query() {
-        let db = Db::open_in_memory().unwrap();
-        let mut closed = make_issue(1, "closed");
-        closed.closed_at = Some(
-            chrono::DateTime::parse_from_rfc3339("2026-04-10T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-        );
-
-        let mut old_closed = make_issue(2, "closed");
-        old_closed.closed_at = Some(
-            chrono::DateTime::parse_from_rfc3339("2026-03-01T12:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-        );
-
-        db.upsert_issues(&[closed, old_closed]).unwrap();
-
-        let shadow = db
-            .query_shadow_work(
-                "2026-04-01T00:00:00+00:00",
-                "2026-04-30T23:59:59+00:00",
-                None,
-            )
-            .unwrap();
-        assert_eq!(shadow.len(), 1);
-        assert_eq!(shadow[0].id, "1");
     }
 }

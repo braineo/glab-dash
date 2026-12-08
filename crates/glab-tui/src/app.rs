@@ -23,7 +23,7 @@ use glab_config::Config;
 use glab_core::comment_filter::CommentFilter;
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
 use glab_core::domain::{ItemRef, RelatedItem};
-use glab_core::filter::FilterCondition;
+use glab_core::filter::{Field, FilterCondition, Op};
 use glab_core::sort::SortSpec;
 use glab_store::Db;
 
@@ -97,8 +97,30 @@ impl FocusedItem {
     }
 }
 
+/// One paginated walk of the closed-issue fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClosedWalk {
+    Namespace(String),
+    Member(String),
+}
+
+/// How far the closed-issue fetch got: the walks before `walk` are done, and
+/// `walk` has stored every closed issue updated up to `updated_at`.  `walk`
+/// is `None` once every walk is done.
+#[derive(Serialize, Deserialize)]
+pub struct ClosedSync {
+    pub walk: Option<ClosedWalk>,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub enum AsyncMsg {
-    IssuesLoaded(Result<Vec<Issue>>, bool),
+    IssuesLoaded(Result<Vec<Issue>>),
+    /// `last` is the walk's final page.
+    ClosedPage {
+        walk: ClosedWalk,
+        page: Result<Vec<Issue>>,
+        last: bool,
+    },
     MrsLoaded(Result<Vec<MergeRequest>>, bool),
     DiscussionsLoaded(Result<Vec<glab_core::domain::Discussion>>),
     RelatedLoaded(Result<Vec<RelatedItem>>, String),
@@ -148,10 +170,10 @@ impl AppCtx {
 }
 
 pub struct AppData {
+    /// Every state, every team: views filter it, nothing copies it.  Only
+    /// ever replaced in place or appended to, so views' indices stay valid.
     pub issues: Vec<Issue>,
     pub mrs: Vec<MergeRequest>,
-    /// Sliced to the active team by `rescope`.
-    pub team_issues: Vec<Issue>,
     /// Sliced to the active team by `rescope`.
     pub team_mrs: Vec<MergeRequest>,
     pub labels: Vec<ProjectLabel>,
@@ -160,8 +182,6 @@ pub struct AppData {
     pub work_item_statuses: std::collections::HashMap<String, Vec<WorkItemStatus>>,
     pub related_by_gid: std::collections::HashMap<String, Vec<RelatedItem>>,
     pub label_usage: std::collections::HashMap<String, u32>,
-    pub board_issues: Vec<Issue>,
-    pub shadow_work_cache: Vec<Issue>,
     pub unplanned_work_cache: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
     pub unplanned_work_state: FetchState,
 }
@@ -187,6 +207,11 @@ pub struct UiState {
     /// Non-empty means a refresh is in flight; one failed leg aborts the
     /// rest.
     pub fetch_tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Not a fetch leg: it can run for minutes, and neither the spinner nor
+    /// the next refresh waits on it.
+    pub closed_fetch: Option<tokio::task::JoinHandle<()>>,
+    /// `None` when no closed fetch is running.
+    pub closed_sync: Option<ClosedSync>,
     pub last_fetch_ms: Option<u64>,
     pub needs_redraw: bool,
     pub dirty: Dirty,
@@ -200,11 +225,7 @@ pub struct App {
 }
 
 pub(super) fn issue_by_id<'a>(data: &'a AppData, id: &str) -> Option<&'a Issue> {
-    data.issues
-        .iter()
-        .chain(&data.board_issues)
-        .chain(&data.shadow_work_cache)
-        .find(|i| i.id == id)
+    data.issues.iter().find(|i| i.id == id)
 }
 
 impl AppData {
@@ -248,7 +269,6 @@ impl App {
             data: AppData {
                 issues: Vec::new(),
                 mrs: Vec::new(),
-                team_issues: Vec::new(),
                 team_mrs: Vec::new(),
                 labels: Vec::new(),
                 label_color_map: std::collections::HashMap::new(),
@@ -256,8 +276,6 @@ impl App {
                 work_item_statuses: std::collections::HashMap::new(),
                 related_by_gid: std::collections::HashMap::new(),
                 label_usage: std::collections::HashMap::new(),
-                board_issues: Vec::new(),
-                shadow_work_cache: Vec::new(),
                 unplanned_work_cache: std::collections::HashMap::new(),
                 unplanned_work_state: FetchState::default(),
             },
@@ -275,6 +293,8 @@ impl App {
                 fetch_pending_at: None,
                 fetch_legs_left: 0,
                 fetch_tasks: Vec::new(),
+                closed_fetch: None,
+                closed_sync: None,
                 last_fetch_ms: None,
                 needs_redraw: true,
                 dirty: Dirty::default(),
@@ -284,7 +304,7 @@ impl App {
     }
 
     pub fn load_from_db(&mut self) {
-        self.data.issues = self.ctx.db.load_issues(Some("opened")).unwrap_or_default();
+        self.data.issues = self.ctx.db.load_issues().unwrap_or_default();
         self.data.mrs = self.ctx.db.load_mrs(Some("opened")).unwrap_or_default();
         self.data.labels = self.ctx.db.load_labels().unwrap_or_default();
         self.data.work_item_statuses = self.ctx.db.load_work_item_statuses().unwrap_or_default();
@@ -305,11 +325,27 @@ impl App {
             self.ui.active_team = self.ctx.config.teams.iter().position(|t| t.name == name);
         }
 
-        if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>("issue_view_state") {
-            self.ui.views.issue_list.filter.conditions = vs.conditions;
-            self.ui.views.issue_list.filter.sort_specs = vs.sort_specs;
-            self.ui.views.issue_list.filter.fuzzy_query = vs.fuzzy_query;
-        }
+        let vs = if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>("issues_view") {
+            vs
+        } else {
+            // Saved, under the old key, when the list held open issues only
+            // without a condition saying so.
+            let mut vs: ViewState = self
+                .ctx
+                .db
+                .get_kv("issue_view_state")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if !vs.conditions.iter().any(|c| c.field == Field::State) {
+                vs.conditions
+                    .push(FilterCondition::new(Field::State, Op::Eq, "opened"));
+            }
+            vs
+        };
+        self.ui.views.issue_list.filter.conditions = vs.conditions;
+        self.ui.views.issue_list.filter.sort_specs = vs.sort_specs;
+        self.ui.views.issue_list.filter.fuzzy_query = vs.fuzzy_query;
         if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>("mr_view_state") {
             self.ui.views.mr_list.filter.conditions = vs.conditions;
             self.ui.views.mr_list.filter.sort_specs = vs.sort_specs;
@@ -327,9 +363,7 @@ impl App {
             self.data.unplanned_work_state = FetchState::Done;
         }
 
-        self.rescope(true, true);
-        self.refresh_shadow_work();
-        self.rebuild_board_issues();
+        self.rescope(true);
         self.rebuild_label_color_map();
         self.refilter_issues();
         self.refilter_mrs();
@@ -343,12 +377,13 @@ impl App {
         let views = &self.ui.views;
         let issue = match self.ui.view {
             View::IssueDetail => self.current_detail_issue(),
-            View::IssueList => views.issue_list.selected_issue(&self.data.team_issues),
-            View::Planning => views.planning.selected_issue(&self.data.team_issues),
-            View::Dashboard if views.board.health_focused => views.health.as_ref().and_then(|h| {
-                h.selected_issue(&self.data.board_issues, &self.data.shadow_work_cache)
-            }),
-            View::Dashboard => views.board.selected_issue(&self.data.board_issues),
+            View::IssueList => views.issue_list.selected_issue(&self.data.issues),
+            View::Planning => views.planning.selected_issue(&self.data.issues),
+            View::Dashboard if views.board.health_focused => views
+                .health
+                .as_ref()
+                .and_then(|h| h.selected_issue(&self.data.issues)),
+            View::Dashboard => views.board.selected_issue(&self.data.issues),
             View::MrDetail | View::MrList => None,
         };
         let mr = match self.ui.view {
@@ -370,22 +405,13 @@ impl App {
             });
     }
 
-    /// The single place the team filter is applied.
-    fn rescope(&mut self, issues: bool, mrs: bool) {
+    /// Issues need no rescoping: their views filter through `Config::scope`.
+    fn rescope(&mut self, mrs: bool) {
         let team = self
             .ui
             .active_team
             .and_then(|i| self.ctx.config.teams.get(i));
         let me = &self.ctx.config.me;
-        if issues {
-            self.data.team_issues = self
-                .data
-                .issues
-                .iter()
-                .filter(|i| team.is_none_or(|t| t.owns_issue(i, me)))
-                .cloned()
-                .collect();
-        }
         if mrs {
             self.data.team_mrs = self
                 .data
@@ -430,7 +456,7 @@ impl App {
         if d.labels {
             self.rebuild_label_color_map();
         }
-        self.rescope(d.issues, d.mrs);
+        self.rescope(d.mrs);
         if d.issues || d.view_state {
             self.refilter_issues();
         }
@@ -443,17 +469,11 @@ impl App {
         if d.statuses {
             self.rebuild_iteration_board_columns();
         }
-        if d.issues || d.iterations {
-            self.rebuild_board_issues();
-        }
         if d.issues || d.iterations || d.statuses || d.view_state {
             self.refilter_iteration_board();
         }
         if d.issues || d.mrs || d.iterations || d.selection || d.view_state || d.statuses {
             self.refresh_focused();
-        }
-        if d.issues {
-            self.refresh_shadow_work();
         }
         if d.issues || d.iterations || d.statuses {
             self.compute_iteration_health();
@@ -479,29 +499,28 @@ impl App {
     }
 
     fn refilter_issues(&mut self) {
-        let me = self.ctx.config.me.clone();
         self.ui.views.issue_list.apply_filters(
-            &self.data.team_issues,
-            &me,
+            &self.data.issues,
+            self.ctx.config.scope(self.ui.active_team),
             &self.ctx.config.label_sort_orders,
         );
     }
 
     pub fn refilter_planning(&mut self) {
-        self.ui
-            .views
-            .planning
-            .partition_issues(&self.data.team_issues, &self.ctx.config.label_sort_orders);
+        self.ui.views.planning.partition_issues(
+            &self.data.issues,
+            self.ctx.config.scope(self.ui.active_team),
+            &self.ctx.config.label_sort_orders,
+        );
     }
 
     pub fn refilter_iteration_board(&mut self) {
         let current_iter = self.ui.views.planning.current_iteration.as_ref();
-        let me = self.ctx.config.me.clone();
         self.ui.views.board.partition_issues(
-            &self.data.board_issues,
+            &self.data.issues,
             current_iter,
             &self.ctx.config.label_sort_orders,
-            &me,
+            self.ctx.config.scope(self.ui.active_team),
         );
     }
 
@@ -523,7 +542,6 @@ impl App {
         };
         if iter_changed {
             self.data.unplanned_work_cache.clear();
-            self.data.shadow_work_cache.clear();
             self.data.unplanned_work_state = FetchState::Idle;
             self.ui.views.health = None;
         }
@@ -560,69 +578,6 @@ impl App {
         }
     }
 
-    /// The current iteration's closed issues live only in the DB.
-    fn rebuild_board_issues(&mut self) {
-        let current_iter_id = self
-            .ui
-            .views
-            .planning
-            .current_iteration
-            .as_ref()
-            .map(|i| i.id.clone());
-
-        self.data.board_issues = self.data.team_issues.clone();
-
-        // Skipping any already in memory, e.g. an optimistic update.
-        if let Some(iter_id) = &current_iter_id
-            && let Ok(closed) = self.ctx.db.load_closed_issues_in_iteration(iter_id)
-        {
-            let existing: std::collections::HashSet<String> = self
-                .data
-                .board_issues
-                .iter()
-                .map(|i| i.id.clone())
-                .collect();
-
-            let team = self.active_team();
-
-            let me = &self.ctx.config.me;
-
-            let scoped: Vec<Issue> = closed
-                .into_iter()
-                .filter(|i| !existing.contains(&i.id) && team.is_none_or(|t| t.owns_issue(i, me)))
-                .collect();
-
-            self.data.board_issues.extend(scoped);
-        }
-    }
-
-    fn refresh_shadow_work(&mut self) {
-        let Some(iter) = self.ui.views.planning.current_iteration.as_ref() else {
-            self.data.shadow_work_cache.clear();
-            return;
-        };
-        let (Some(start), Some(end)) = (iter.start_date.as_ref(), iter.due_date.as_ref()) else {
-            self.data.shadow_work_cache.clear();
-            return;
-        };
-        let closed_after = format!("{start}T00:00:00+00:00");
-        let closed_before = format!("{end}T23:59:59+00:00");
-        if let Ok(shadow) =
-            self.ctx
-                .db
-                .query_shadow_work(&closed_after, &closed_before, Some(&iter.id))
-        {
-            let scoped = match self.active_team() {
-                Some(team) => shadow
-                    .into_iter()
-                    .filter(|i| team.owns_issue(i, &self.ctx.config.me))
-                    .collect(),
-                None => shadow,
-            };
-            self.data.shadow_work_cache = scoped;
-        }
-    }
-
     fn compute_iteration_health(&mut self) {
         let Some(current_iter) = self.ui.views.planning.current_iteration.as_ref() else {
             self.ui.views.health = None;
@@ -630,11 +585,11 @@ impl App {
         };
 
         self.ui.views.health = Some(dashboard::compute_health(
-            &self.data.board_issues,
+            &self.data.issues,
+            self.ctx.config.scope(self.ui.active_team),
             current_iter,
             &self.data.unplanned_work_cache,
             self.data.unplanned_work_state != FetchState::Done,
-            &self.data.shadow_work_cache,
             self.ui.views.health.as_ref(),
         ));
     }

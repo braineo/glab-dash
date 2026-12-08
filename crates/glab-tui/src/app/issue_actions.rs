@@ -245,7 +245,9 @@ pub fn show_close_reopen_confirm(issue_id: &str, iid: &str, item_state: &str, ui
                 app.data.issues[pos].state = new_state.to_string();
                 app.data.issues[pos].updated_at = chrono::Utc::now();
                 app.ui.dirty.issues = true;
-                app.ui.pending_cmds.push(Cmd::PersistIssues);
+                app.ui
+                    .pending_cmds
+                    .push(Cmd::PersistIssues(vec![issue_id.clone()]));
             }
             app.ui.pending_cmds.push(if new_state == "closed" {
                 Cmd::SpawnCloseIssue { issue_id }

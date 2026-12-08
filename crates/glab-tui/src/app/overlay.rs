@@ -189,7 +189,7 @@ impl App {
                                 &text,
                                 cursor,
                                 &members,
-                                &self.data.team_issues,
+                                &self.data.issues,
                                 &self.data.team_mrs,
                             );
                         }

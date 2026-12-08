@@ -1,12 +1,25 @@
 use glab_core::domain::Item;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use glab_api::MrState;
+use glab_api::{IssueState, MrState};
+use glab_config::Config;
 use glab_core::domain::ItemRef;
 
 use crate::cmd::Cmd;
 
-use super::{App, AsyncMsg, FetchState};
+use super::{App, AsyncMsg, ClosedSync, ClosedWalk, FetchState};
+
+pub(super) const CLOSED_SYNC: &str = "closed_sync";
+
+/// In config order: a stored walk says which ones came before it.
+pub(super) fn closed_walks(config: &Config) -> Vec<ClosedWalk> {
+    let namespaces = config.all_tracking_projects().into_iter();
+    let members = config.all_members().into_iter();
+    namespaces
+        .map(ClosedWalk::Namespace)
+        .chain(members.map(ClosedWalk::Member))
+        .collect()
+}
 
 impl App {
     pub fn fetch_all(&mut self) {
@@ -19,6 +32,22 @@ impl App {
         // see `record_fetch_done`.
         self.ui.fetch_pending_at = Some(Self::now_secs());
         self.ui.fetch_legs_left = 2; // issues + MRs
+        if self.ui.last_fetched_at.is_none() {
+            let start = ClosedSync {
+                walk: closed_walks(&self.ctx.config).into_iter().next(),
+                updated_at: None,
+            };
+            let _ = self.ctx.db.set_kv(CLOSED_SYNC, &start);
+            self.fetch_closed_issues(&start);
+        } else if self
+            .ui
+            .closed_fetch
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
+            && let Ok(Some(sync)) = self.ctx.db.get_kv::<ClosedSync>(CLOSED_SYNC)
+        {
+            self.fetch_closed_issues(&sync);
+        }
         self.ui.fetch_tasks = vec![
             self.fetch_issues(),
             self.fetch_mrs(),
@@ -27,6 +56,86 @@ impl App {
         ];
         let statuses = self.fetch_statuses_for_board();
         self.ui.fetch_tasks.extend(statuses);
+    }
+
+    /// One walk at a time, one page at a time, so a quit loses at most the
+    /// page in flight; the `ClosedPage` handler records progress as each
+    /// page is stored.
+    fn fetch_closed_issues(&mut self, sync: &ClosedSync) {
+        if let Some(task) = self.ui.closed_fetch.take() {
+            task.abort();
+        }
+        let Some(walk) = &sync.walk else {
+            return;
+        };
+        let walks = closed_walks(&self.ctx.config);
+        // A walk the config no longer has: start over.
+        let (start, resume) = walks
+            .iter()
+            .position(|w| w == walk)
+            .map_or((0, None), |i| (i, sync.updated_at));
+        self.ui.closed_sync = Some(ClosedSync {
+            walk: walks.get(start).cloned(),
+            updated_at: resume,
+        });
+        let client = self.ctx.client.clone();
+        let tx = self.ctx.async_tx.clone();
+        self.ui.closed_fetch = Some(tokio::spawn(async move {
+            let closed = Some(IssueState::Closed);
+            for (i, walk) in walks.into_iter().enumerate().skip(start) {
+                // A second back: issues sharing the last stored timestamp may
+                // not all have made it onto that page.
+                let updated_after = resume
+                    .filter(|_| i == start)
+                    .map(|at| (at - chrono::Duration::seconds(1)).to_rfc3339());
+                let ua = updated_after.as_deref();
+                let mut cursor: Option<String> = None;
+                loop {
+                    let after = cursor.as_deref();
+                    let page = match &walk {
+                        ClosedWalk::Namespace(ns) => {
+                            client.namespace_issues_page(ns, closed, ua, after).await
+                        }
+                        ClosedWalk::Member(m) => {
+                            client.assigned_issues_page(m, closed, ua, after).await
+                        }
+                    };
+                    let (issues, next) = match page {
+                        Ok(page) => page,
+                        Err(e) => {
+                            let _ = tx.send(AsyncMsg::ClosedPage {
+                                walk,
+                                page: Err(e),
+                                last: false,
+                            });
+                            return;
+                        }
+                    };
+                    let last = next.is_none();
+                    let msg = AsyncMsg::ClosedPage {
+                        walk: walk.clone(),
+                        page: Ok(issues),
+                        last,
+                    };
+                    if tx.send(msg).is_err() || last {
+                        break;
+                    }
+                    cursor = next;
+                }
+            }
+        }));
+    }
+
+    /// `closed 4/12 · Mar 2024`: the walk, then how far it has reached.
+    /// Walks go oldest change first, so the date climbs towards today.
+    pub(super) fn closed_sync_progress(&self) -> Option<String> {
+        let sync = self.ui.closed_sync.as_ref()?;
+        let walks = closed_walks(&self.ctx.config);
+        let at = walks.iter().position(|w| Some(w) == sync.walk.as_ref())?;
+        let reached = sync
+            .updated_at
+            .map_or_else(String::new, |t| format!(" \u{b7} {}", t.format("%b %Y")));
+        Some(format!("closed {}/{}{reached}", at + 1, walks.len()))
     }
 
     /// Drops finished handles, so no separate counter can drift.
@@ -96,6 +205,13 @@ impl App {
     fn fetch_issues(&self) -> tokio::task::JoinHandle<()> {
         let updated_after = self.ui.last_fetched_at.map(Self::updated_after_param);
         let incremental = updated_after.is_some();
+        // A full refresh lists open issues only, so the views fill quickly;
+        // `fetch_closed_issues` brings the rest in behind it.
+        let state = if incremental {
+            None
+        } else {
+            Some(IssueState::Opened)
+        };
         let members = self.ctx.config.all_members();
         let tracking_projects = self.ctx.config.all_tracking_projects();
 
@@ -107,7 +223,7 @@ impl App {
             .data
             .issues
             .iter()
-            .filter(|i| !self.ctx.config.is_tracking_project(i.project_path()))
+            .filter(|i| i.is_open() && !self.ctx.config.is_tracking_project(i.project_path()))
             .map(|i| i.project_path().to_string())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
@@ -126,9 +242,9 @@ impl App {
             let ua = updated_after.as_deref();
             let t0 = std::time::Instant::now();
             let (tracking, assigned, external) = tokio::join!(
-                client.list_namespace_issues(&tracking_projects, ua),
-                client.list_assigned_issues(&members, ua),
-                client.list_namespace_issues(&external_projects, ua),
+                client.list_namespace_issues(&tracking_projects, state, ua),
+                client.list_assigned_issues(&members, state, ua),
+                client.list_namespace_issues(&external_projects, state, ua),
             );
             let join_ms = t0.elapsed().as_millis(); // all three legs, not each
             for (op, res) in [
@@ -160,7 +276,7 @@ impl App {
                 }
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
             };
-            AsyncMsg::IssuesLoaded(result, incremental)
+            AsyncMsg::IssuesLoaded(result)
         })
     }
 

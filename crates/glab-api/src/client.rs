@@ -104,26 +104,36 @@ impl GitLabClient {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let json = self
-                .graphql(op, query, variables(cursor.as_deref()))
+            let (nodes, next) = self
+                .page::<T, D>(op, query, variables(cursor.as_deref()))
                 .await?;
-            let resp: Response<D> = serde_json::from_value(json)
-                .with_context(|| format!("failed to deserialize {op} response"))?;
-
-            let Some(Page { nodes, page_info }) = resp.data.page() else {
-                break;
-            };
             all.extend(nodes);
-
-            if !page_info.has_next_page {
-                break;
-            }
-            cursor = page_info.end_cursor;
+            cursor = next;
             if cursor.is_none() {
                 break;
             }
         }
         Ok(all)
+    }
+
+    /// The cursor is `None` on the last page.
+    pub(crate) async fn page<T, D>(
+        &self,
+        op: &'static str,
+        query: &str,
+        variables: Value,
+    ) -> Result<(Vec<T>, Option<String>)>
+    where
+        D: DeserializeOwned + Paged<T>,
+    {
+        let json = self.graphql(op, query, variables).await?;
+        let resp: Response<D> = serde_json::from_value(json)
+            .with_context(|| format!("failed to deserialize {op} response"))?;
+        let Some(Page { nodes, page_info }) = resp.data.page() else {
+            return Ok((Vec::new(), None));
+        };
+        let next = page_info.end_cursor.filter(|_| page_info.has_next_page);
+        Ok((nodes, next))
     }
 
     /// One paginated walk per key, all at once; `variables` gets the key and

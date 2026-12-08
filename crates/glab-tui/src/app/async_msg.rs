@@ -1,29 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::cmd::Cmd;
 use glab_core::domain::RelatedItem;
 use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
 
+use super::fetch::{CLOSED_SYNC, closed_walks};
 use super::issue_actions;
-use super::{App, AsyncMsg, FetchState, View};
+use super::{App, AsyncMsg, ClosedSync, ClosedWalk, FetchState, View};
 
 impl App {
     pub(super) fn handle_async_msg(&mut self, msg: AsyncMsg) {
         match msg {
-            AsyncMsg::IssuesLoaded(result, incremental) => match result {
+            AsyncMsg::IssuesLoaded(result) => match result {
                 Ok(issues) => {
-                    let fetched: HashSet<String> = issues.iter().map(|i| i.id.clone()).collect();
-                    self.merge_issues(issues, incremental);
-                    // Before the open-only filter, so the closed ones reach
-                    // the DB.  An incremental fetch changed only what it
-                    // returned.
-                    let mut snapshot = self.data.issues.clone();
-                    if incremental {
-                        snapshot.retain(|i| fetched.contains(&i.id));
-                    }
-                    self.ui.pending_cmds.push(Cmd::PersistIssuesFull(snapshot));
+                    let changed = self.merge_issues(issues);
+                    self.ui.pending_cmds.push(Cmd::PersistIssues(changed));
                     self.sync_detail_snapshots();
-                    self.data.issues.retain(Issue::is_open);
                     self.ui.error = None;
                     self.record_fetch_done();
                     self.ui.dirty.issues = true;
@@ -32,6 +24,43 @@ impl App {
                 Err(e) => {
                     self.cancel_fetch();
                     self.show_error(format!("Issues: {e:#}"));
+                }
+            },
+            AsyncMsg::ClosedPage { walk, page, last } => match page {
+                Ok(issues) => {
+                    let reached = issues.last().map(|i| i.updated_at);
+                    let issues = match walk {
+                        // The namespace walks already have these.
+                        ClosedWalk::Member(_) => issues
+                            .into_iter()
+                            .filter(|i| !self.ctx.config.is_tracking_project(i.project_path()))
+                            .collect(),
+                        ClosedWalk::Namespace(_) => issues,
+                    };
+                    let changed = self.merge_issues(issues);
+                    let sync = if last {
+                        let walks = closed_walks(&self.ctx.config);
+                        let next = walks.iter().skip_while(|w| **w != walk).nth(1);
+                        ClosedSync {
+                            walk: next.cloned(),
+                            updated_at: None,
+                        }
+                    } else {
+                        ClosedSync {
+                            walk: Some(walk),
+                            updated_at: reached,
+                        }
+                    };
+                    // Issues before progress: a quit in between fetches the
+                    // page again rather than skipping it.
+                    self.persist_issues(changed);
+                    let _ = self.ctx.db.set_kv(CLOSED_SYNC, &sync);
+                    self.ui.closed_sync = sync.walk.is_some().then_some(sync);
+                    self.ui.dirty.issues = true;
+                }
+                Err(e) => {
+                    self.ui.closed_sync = None;
+                    self.show_error(format!("Closed issues: {e:#}"));
                 }
             },
             AsyncMsg::MrsLoaded(result, incremental) => match result {
@@ -104,12 +133,14 @@ impl App {
                     Ok(issue) => {
                         self.ui
                             .pending_cmds
-                            .push(Cmd::PersistIssuesFull(vec![issue.clone()]));
-                        if let Some(pos) = self.data.issues.iter().position(|e| e.id == issue.id) {
-                            self.data.issues[pos] = issue;
+                            .push(Cmd::PersistIssues(vec![issue.id.clone()]));
+                        // The server's copy wins over the optimistic one,
+                        // whatever the clocks say.
+                        match self.data.issues.iter().position(|e| e.id == issue.id) {
+                            Some(pos) => self.data.issues[pos] = issue,
+                            None => self.data.issues.push(issue),
                         }
                         self.sync_detail_snapshots();
-                        self.data.issues.retain(Issue::is_open);
                         self.ui.error = None;
                         self.ui.dirty.issues = true;
                     }
@@ -154,10 +185,11 @@ impl App {
                                 name: status_name,
                                 category,
                             });
+                            let id = self.data.issues[pos].id.clone();
+                            self.ui.pending_cmds.push(Cmd::PersistIssues(vec![id]));
                         }
                         self.ui.error = None;
                         self.ui.dirty.issues = true;
-                        self.ui.pending_cmds.push(Cmd::PersistIssues);
                     }
                     Err(e) => self.show_error(format!("{e:#}")),
                 }
@@ -177,7 +209,7 @@ impl App {
                                 .ui
                                 .views
                                 .issue_list
-                                .selected_issue(&self.data.team_issues)
+                                .selected_issue(&self.data.issues)
                                 .or_else(|| self.current_detail_issue())
                                 .map_or("opened".to_string(), |i| i.state.clone());
                             issue_actions::show_close_reopen_confirm(
@@ -234,7 +266,9 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.ui.error = None;
-                        self.ui.pending_cmds.push(Cmd::PersistIssues);
+                        self.ui
+                            .pending_cmds
+                            .push(Cmd::PersistIssues(vec![issue_id]));
                     }
                     Err(e) => {
                         if let Some(pos) = self.data.issues.iter().position(|i| i.id == issue_id) {
@@ -256,29 +290,32 @@ impl App {
         }
     }
 
-    fn merge_issues(&mut self, issues: Vec<Issue>, incremental: bool) {
-        if incremental {
-            for item in issues {
-                if let Some(pos) = self.data.issues.iter().position(|i| i.id == item.id) {
-                    if self.data.issues[pos].updated_at <= item.updated_at {
-                        self.data.issues[pos] = item;
-                    }
-                } else {
+    /// Keeps whichever copy is newer, so a slow page cannot undo a later
+    /// change.  Returns the ids it wrote.
+    fn merge_issues(&mut self, fetched: Vec<Issue>) -> Vec<String> {
+        let mut pos: HashMap<String, usize> = self
+            .data
+            .issues
+            .iter()
+            .enumerate()
+            .map(|(i, issue)| (issue.id.clone(), i))
+            .collect();
+        let mut changed = Vec::new();
+        for item in fetched {
+            match pos.get(&item.id) {
+                Some(&i) if self.data.issues[i].updated_at > item.updated_at => {}
+                Some(&i) => {
+                    changed.push(item.id.clone());
+                    self.data.issues[i] = item;
+                }
+                None => {
+                    changed.push(item.id.clone());
+                    pos.insert(item.id.clone(), self.data.issues.len());
                     self.data.issues.push(item);
                 }
             }
-        } else {
-            let mut new_issues = issues;
-            for new_iss in &mut new_issues {
-                if let Some(pos) = self.data.issues.iter().position(|i| i.id == new_iss.id) {
-                    let old_iss = &self.data.issues[pos];
-                    if old_iss.updated_at > new_iss.updated_at {
-                        *new_iss = old_iss.clone();
-                    }
-                }
-            }
-            self.data.issues = new_issues;
         }
+        changed
     }
 
     /// Compares at second precision: GraphQL truncates sub-second timestamps.
@@ -327,8 +364,6 @@ impl App {
         }
     }
 
-    /// Runs before closed items are dropped, so closing an issue updates its
-    /// detail rather than emptying it.
     fn sync_detail_snapshots(&mut self) {
         sync_snapshot(&mut self.ui.views.issue_detail.item, &self.data.issues);
         sync_snapshot(&mut self.ui.views.mr_detail.item, &self.data.mrs);

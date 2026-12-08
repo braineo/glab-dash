@@ -41,8 +41,11 @@ impl App {
                 category: status_category,
             });
             self.ui.dirty.issues = true;
+            let id = self.data.issues[pos].id.clone();
+            self.ui
+                .pending_cmds
+                .push(crate::cmd::Cmd::PersistIssues(vec![id]));
         }
-        self.ui.pending_cmds.push(crate::cmd::Cmd::PersistIssues);
         self.ui.pending_cmds.push(crate::cmd::Cmd::SpawnSetStatus {
             project: project.to_string(),
             issue_id: issue_id.to_string(),

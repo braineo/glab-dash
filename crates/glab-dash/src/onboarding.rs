@@ -202,7 +202,10 @@ pub fn default_filter_presets() -> Vec<FilterPreset> {
         preset(
             "Unassigned issues",
             "issue",
-            vec![FilterCondition::new(Field::Assignee, Op::Eq, "none")],
+            vec![
+                FilterCondition::new(Field::Assignee, Op::Eq, "none"),
+                FilterCondition::new(Field::State, Op::Eq, "opened"),
+            ],
         ),
         preset(
             "My open MRs",

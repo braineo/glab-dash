@@ -1,5 +1,5 @@
-use glab_core::domain::{Issue, Iteration, MergeRequest};
 use glab_core::domain::{ItemKind, ItemRef, Relation};
+use glab_core::domain::{Iteration, MergeRequest};
 
 /// A `Ref` is a typed reference: resolved when the command runs, and not
 /// re-read afterwards, since it is not in the store.
@@ -18,11 +18,9 @@ pub enum GidOrRef {
 /// keeps its `tokio::spawn` in the originating method.
 #[derive(Debug)]
 pub enum Cmd {
-    PersistIssues,
+    /// Ids, written from `data.issues` as it stands when the command runs.
+    PersistIssues(Vec<String>),
     PersistMrs,
-    /// Snapshotted before the in-memory open-only filter, so shadow-work
-    /// queries still have the closed ones.
-    PersistIssuesFull(Vec<Issue>),
     PersistMrsFull(Vec<MergeRequest>),
     PersistLabels,
     PersistIterations,

@@ -15,6 +15,7 @@ use glab_config::Config;
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, WorkItemStatus};
 use glab_core::kanban::KanbanColumn;
 use glab_core::sort::label_order::LabelOrders;
+use glab_core::team::Scope;
 
 use std::collections::HashMap;
 
@@ -77,8 +78,7 @@ pub struct IterationHealth {
     pub days_remaining: i64,
     pub days_total: i64,
     pub burn_rate: BurnRate,
-    /// One per `HealthTab`, in its order.  Indices into `App::data.issues`,
-    /// or into `shadow_work_cache` for the shadow work tab.
+    /// One per `HealthTab`, in its order.  Indices into `App::data.issues`.
     pub lists: [ItemList<Issue>; 3],
     pub unplanned_work_loading: bool,
     pub active_tab: HealthTab,
@@ -104,16 +104,8 @@ impl IterationHealth {
         }
     }
 
-    /// The shadow work tab indexes `shadow_work_cache`, the rest `issues`.
-    pub fn selected_issue<'a>(
-        &self,
-        issues: &'a [Issue],
-        shadow_work_cache: &'a [Issue],
-    ) -> Option<&'a Issue> {
-        self.active_list().selected_item(match self.active_tab {
-            HealthTab::ShadowWork => shadow_work_cache,
-            HealthTab::UnplannedWork | HealthTab::AtRisk => issues,
-        })
+    pub fn selected_issue<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+        self.active_list().selected_item(issues)
     }
 }
 
@@ -225,7 +217,7 @@ impl IterationBoardState {
         issues: &[Issue],
         current_iteration: Option<&Iteration>,
         label_orders: &LabelOrders,
-        me: &str,
+        scope: Scope,
     ) {
         let anchors: Vec<_> = self
             .columns
@@ -240,7 +232,7 @@ impl IterationBoardState {
 
         for (i, item) in issues.iter().enumerate() {
             let iter_id = item.iteration.as_ref().map(|it| it.id.as_str());
-            if iter_id != current_id || current_id.is_none() {
+            if iter_id != current_id || current_id.is_none() || !scope.owns_issue(item) {
                 continue;
             }
 
@@ -259,7 +251,11 @@ impl IterationBoardState {
 
         for (col, anchor) in self.columns.iter_mut().zip(&anchors) {
             col.list.indices.retain(|&i| {
-                glab_core::filter::condition::matches_issue(&issues[i], &self.filter.conditions, me)
+                glab_core::filter::condition::matches_issue(
+                    &issues[i],
+                    &self.filter.conditions,
+                    scope.me,
+                )
             });
             list_model::settle_issues(
                 &mut col.list,
@@ -288,10 +284,8 @@ pub fn render(
     mrs: &[MergeRequest],
     loading: bool,
     board: &mut IterationBoardState,
-    board_issues: &[Issue],
     current_iteration: Option<&Iteration>,
     health: Option<&mut IterationHealth>,
-    shadow_work_cache: &[Issue],
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
 ) {
     let chunks = Layout::vertical([
@@ -337,15 +331,19 @@ pub fn render(
     let content_chunks =
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(chunks[1]);
-    render_quick_stats(frame, content_chunks[0], config, active_team, issues, mrs);
+    let scope = config.scope(active_team);
+    let open: Vec<&Issue> = issues
+        .iter()
+        .filter(|i| i.is_open() && scope.owns_issue(i))
+        .collect();
+    render_quick_stats(frame, content_chunks[0], config, active_team, &open, mrs);
     render_iteration_health(
         frame,
         content_chunks[1],
         health,
         current_iteration,
         board.health_focused,
-        board_issues,
-        shadow_work_cache,
+        issues,
         unplanned_work_cache,
     );
 
@@ -353,7 +351,7 @@ pub fn render(
         frame,
         chunks[2],
         board,
-        board_issues,
+        issues,
         current_iteration,
         !board.health_focused,
     );
@@ -556,7 +554,6 @@ fn render_iteration_health(
     current_iteration: Option<&Iteration>,
     is_focused: bool,
     issues: &[Issue],
-    shadow_work_cache: &[Issue],
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
 ) {
     let border_color = if is_focused {
@@ -606,7 +603,6 @@ fn render_iteration_health(
         health,
         is_focused,
         issues,
-        shadow_work_cache,
         unplanned_work_cache,
     );
 }
@@ -719,7 +715,6 @@ fn render_health_list(
     health: &mut IterationHealth,
     is_focused: bool,
     issues: &[Issue],
-    shadow_work_cache: &[Issue],
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
 ) {
     let list = health.active_list();
@@ -740,10 +735,7 @@ fn render_health_list(
         return;
     }
 
-    let source: &[Issue] = match tab {
-        HealthTab::UnplannedWork | HealthTab::AtRisk => issues,
-        HealthTab::ShadowWork => shadow_work_cache,
-    };
+    let source = issues;
 
     let rows: Vec<Row> = list
         .indices
@@ -810,7 +802,7 @@ fn render_quick_stats(
     area: Rect,
     config: &Config,
     active_team: Option<usize>,
-    issues: &[Issue],
+    issues: &[&Issue],
     mrs: &[MergeRequest],
 ) {
     let outer = styles::block("Overview");
@@ -838,7 +830,7 @@ fn render_stats_summary(
     frame: &mut Frame,
     area: Rect,
     config: &Config,
-    issues: &[Issue],
+    issues: &[&Issue],
     mrs: &[MergeRequest],
 ) {
     let tracking_issues = issues
@@ -899,7 +891,7 @@ fn render_member_table(
     area: Rect,
     config: &Config,
     active_team: Option<usize>,
-    issues: &[Issue],
+    issues: &[&Issue],
     mrs: &[MergeRequest],
 ) {
     let members = config.members(active_team);
@@ -963,10 +955,10 @@ fn render_member_table(
 /// Pure: everything it reports comes from the arguments.
 pub fn compute_health(
     issues: &[Issue],
+    scope: Scope,
     current_iteration: &Iteration,
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
     unplanned_work_loading: bool,
-    shadow_work_cache: &[Issue],
     prev_health: Option<&IterationHealth>,
 ) -> IterationHealth {
     let current_id = &current_iteration.id;
@@ -989,8 +981,9 @@ pub fn compute_health(
         _ => (0, 0, 0),
     };
 
-    let iter_issues: Vec<&Issue> = issues
-        .iter()
+    let scoped = || (0..issues.len()).filter(|&i| scope.owns_issue(&issues[i]));
+    let iter_issues: Vec<&Issue> = scoped()
+        .map(|i| &issues[i])
         .filter(|i| i.in_iteration(current_id))
         .collect();
 
@@ -1024,7 +1017,7 @@ pub fn compute_health(
     let mut unplanned_work = ItemList::<Issue>::default();
     if let Some(threshold) = unplanned_threshold {
         let added_at = |i: &usize| unplanned_work_cache.get(&issues[*i].id);
-        unplanned_work.indices = (0..issues.len())
+        unplanned_work.indices = scoped()
             .filter(|i| {
                 issues[*i].in_iteration(current_id) && added_at(i).is_some_and(|at| *at > threshold)
             })
@@ -1034,21 +1027,30 @@ pub fn compute_health(
             .sort_by_key(|i| std::cmp::Reverse(added_at(i)));
     }
 
-    // The DB already filtered by closed_at range and excluded the current
-    // iteration; what is left is dropping the canceled ones, which are not
-    // work that got done.
+    // Closed during the iteration without being planned into it.  Canceled
+    // issues are not work that got done.
+    let in_window = |at: DateTime<Utc>| {
+        let day = at.date_naive();
+        start_date.is_some_and(|s| day >= s) && due_date.is_some_and(|d| day <= d)
+    };
     let mut shadow_work = ItemList::<Issue>::default();
-    shadow_work.indices = (0..shadow_work_cache.len())
-        .filter(|&i| !shadow_work_cache[i].is_canceled())
+    shadow_work.indices = scoped()
+        .filter(|&i| {
+            let item = &issues[i];
+            !item.is_open()
+                && !item.in_iteration(current_id)
+                && !item.is_canceled()
+                && item.closed_at.is_some_and(in_window)
+        })
         .collect();
     shadow_work.indices.sort_by_key(|&i| {
-        let issue = &shadow_work_cache[i];
+        let issue = &issues[i];
         std::cmp::Reverse(issue.closed_at.unwrap_or(issue.updated_at))
     });
 
     let stale_threshold = Utc::now() - chrono::Duration::days(5);
     let mut at_risk = ItemList::<Issue>::default();
-    at_risk.indices = (0..issues.len())
+    at_risk.indices = scoped()
         .filter(|&i| {
             let item = &issues[i];
             item.in_iteration(current_id)
@@ -1110,6 +1112,8 @@ mod tests {
         }
     }
 
+    const ANYONE: Scope = Scope { team: None, me: "" };
+
     #[test]
     fn partition_issues_with_empty_columns_does_not_panic() {
         let mut board = IterationBoardState::default();
@@ -1125,7 +1129,7 @@ mod tests {
             make_issue(2, Some("gid://gitlab/Iteration/1")),
         ];
 
-        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), "");
+        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
         assert!(board.columns.is_empty());
     }
 
@@ -1161,9 +1165,33 @@ mod tests {
         let no_status = make_issue(2, Some("gid://gitlab/Iteration/1"));
 
         let issues = vec![in_progress, no_status];
-        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), "");
+        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
 
         assert_eq!(board.columns[0].list.indices.len(), 1); // "No Status"
         assert_eq!(board.columns[1].list.indices.len(), 1); // "In Progress"
+    }
+
+    #[test]
+    fn shadow_work_is_closed_in_the_window_outside_the_iteration() {
+        let iter = glab_core::domain::Iteration {
+            start_date: Some("2026-04-01".to_string()),
+            due_date: Some("2026-04-14".to_string()),
+            ..iteration("gid://gitlab/Iteration/1")
+        };
+        let closed_on = |id, day: &str, iteration_id| Issue {
+            state: "closed".to_string(),
+            closed_at: Some(format!("{day}T12:00:00Z").parse().unwrap()),
+            ..make_issue(id, iteration_id)
+        };
+        let issues = vec![
+            closed_on(1, "2026-04-14", None),
+            closed_on(2, "2026-03-31", None),
+            closed_on(3, "2026-04-05", Some("gid://gitlab/Iteration/1")),
+            make_issue(4, None),
+        ];
+
+        let health = compute_health(&issues, ANYONE, &iter, &HashMap::new(), false, None);
+
+        assert_eq!(health.lists[HealthTab::ShadowWork as usize].indices, [0]);
     }
 }

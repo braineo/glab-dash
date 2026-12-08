@@ -5,10 +5,11 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use strum::IntoStaticStr;
 
 use glab_core::domain::Issue;
 
-use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload};
+use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload, state_value};
 use crate::wire::{RootIssuesQuery, WorkItem, WorkItemsQuery};
 
 /// Deserialized straight into [`glab_core::domain::Issue`].
@@ -60,25 +61,38 @@ const WORK_ITEM_FIELDS: &str = r"
     }
 ";
 
-impl GitLabClient {
-    /// Walks each namespace's descendant projects too.  `updated_after` is an
-    /// ISO 8601 timestamp restricting the walk to issues touched since.
-    pub async fn list_namespace_issues(
-        &self,
-        namespaces: &[String],
-        updated_after: Option<&str>,
-    ) -> Result<Vec<Issue>> {
-        let query = document(
+/// `None` asks for every state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum IssueState {
+    Opened,
+    Closed,
+}
+
+/// One issue walk: the query and how to ask it for one key's page.  Oldest
+/// change first, so the `updated_at` of the last issue a walk stored is a
+/// point it can resume from.
+struct IssueWalk {
+    op: &'static str,
+    query: String,
+    variables: fn(&str, Option<IssueState>, Option<&str>, Option<&str>) -> Value,
+}
+
+fn namespace_walk() -> IssueWalk {
+    IssueWalk {
+        op: "listWorkItems",
+        query: document(
             r"
-            query listWorkItems($path: ID!, $updatedAfter: Time, $after: String, $first: Int) {
+            query listWorkItems($path: ID!, $state: IssuableState, $updatedAfter: Time, $after: String, $first: Int) {
                 namespace(fullPath: $path) {
                     workItems(
                         includeDescendants: true
                         types: [ISSUE]
+                        state: $state
                         updatedAfter: $updatedAfter
                         after: $after
                         first: $first
-                        sort: UPDATED_DESC
+                        sort: UPDATED_ASC
                     ) {
                         nodes { ...WorkItemFields }
                         pageInfo { hasNextPage endCursor }
@@ -87,42 +101,33 @@ impl GitLabClient {
             }
             ",
             WORK_ITEM_FIELDS,
-        );
-
-        let updated_after = updated_after.map(str::to_string);
-        self.walk_each::<Issue, WorkItemsQuery>(
-            "listWorkItems",
-            query,
-            namespaces,
-            |i| &i.id,
-            move |namespace, after| {
-                serde_json::json!({
-                    "path": namespace,
-                    "updatedAfter": updated_after,
-                    "after": after,
-                    "first": PAGE_SIZE,
-                })
-            },
-        )
-        .await
+        ),
+        variables: |namespace, state, updated_after, after| {
+            serde_json::json!({
+                "path": namespace,
+                "state": state_value(state),
+                "updatedAfter": updated_after,
+                "after": after,
+                "first": PAGE_SIZE,
+            })
+        },
     }
+}
 
-    /// Instance-wide, so the caller decides which projects' results to keep.
-    pub async fn list_assigned_issues(
-        &self,
-        members: &[String],
-        updated_after: Option<&str>,
-    ) -> Result<Vec<Issue>> {
-        let query = document(
+fn assigned_walk() -> IssueWalk {
+    IssueWalk {
+        op: "listAssignedIssues",
+        query: document(
             r"
-            query listAssignedIssues($assigneeUsernames: [String!], $types: [IssueType!], $after: String, $updatedAfter: Time, $first: Int) {
+            query listAssignedIssues($assigneeUsernames: [String!], $state: IssuableState, $types: [IssueType!], $after: String, $updatedAfter: Time, $first: Int) {
                 issues(
                     assigneeUsernames: $assigneeUsernames
+                    state: $state
                     types: $types
                     after: $after
                     updatedAfter: $updatedAfter
                     first: $first
-                    sort: UPDATED_DESC
+                    sort: UPDATED_ASC
                 ) {
                     nodes { ...IssueFields }
                     pageInfo { hasNextPage endCursor }
@@ -130,23 +135,92 @@ impl GitLabClient {
             }
             ",
             ISSUE_FIELDS,
-        );
+        ),
+        variables: |member, state, updated_after, after| {
+            serde_json::json!({
+                "assigneeUsernames": [member],
+                "state": state_value(state),
+                "types": ["ISSUE"],
+                "after": after,
+                "updatedAfter": updated_after,
+                "first": PAGE_SIZE,
+            })
+        },
+    }
+}
 
+impl GitLabClient {
+    /// Walks each namespace's descendant projects too.  `updated_after` is an
+    /// ISO 8601 timestamp restricting the walk to issues touched since.
+    pub async fn list_namespace_issues(
+        &self,
+        namespaces: &[String],
+        state: Option<IssueState>,
+        updated_after: Option<&str>,
+    ) -> Result<Vec<Issue>> {
+        self.walk_issues::<WorkItemsQuery>(namespace_walk(), namespaces, state, updated_after)
+            .await
+    }
+
+    /// Instance-wide, so the caller decides which projects' results to keep.
+    pub async fn list_assigned_issues(
+        &self,
+        members: &[String],
+        state: Option<IssueState>,
+        updated_after: Option<&str>,
+    ) -> Result<Vec<Issue>> {
+        self.walk_issues::<RootIssuesQuery>(assigned_walk(), members, state, updated_after)
+            .await
+    }
+
+    /// One page of [`list_namespace_issues`](Self::list_namespace_issues)
+    /// for one namespace, and the cursor of the next.
+    pub async fn namespace_issues_page(
+        &self,
+        namespace: &str,
+        state: Option<IssueState>,
+        updated_after: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(Vec<Issue>, Option<String>)> {
+        let walk = namespace_walk();
+        let variables = (walk.variables)(namespace, state, updated_after, after);
+        self.page::<Issue, WorkItemsQuery>(walk.op, &walk.query, variables)
+            .await
+    }
+
+    /// One page of [`list_assigned_issues`](Self::list_assigned_issues) for
+    /// one member, and the cursor of the next.
+    pub async fn assigned_issues_page(
+        &self,
+        member: &str,
+        state: Option<IssueState>,
+        updated_after: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(Vec<Issue>, Option<String>)> {
+        let walk = assigned_walk();
+        let variables = (walk.variables)(member, state, updated_after, after);
+        self.page::<Issue, RootIssuesQuery>(walk.op, &walk.query, variables)
+            .await
+    }
+
+    async fn walk_issues<D>(
+        &self,
+        walk: IssueWalk,
+        keys: &[String],
+        state: Option<IssueState>,
+        updated_after: Option<&str>,
+    ) -> Result<Vec<Issue>>
+    where
+        D: serde::de::DeserializeOwned + crate::wire::Paged<Issue> + Send,
+    {
         let updated_after = updated_after.map(str::to_string);
-        self.walk_each::<Issue, RootIssuesQuery>(
-            "listAssignedIssues",
-            query,
-            members,
+        let variables = walk.variables;
+        self.walk_each::<Issue, D>(
+            walk.op,
+            walk.query,
+            keys,
             |i| &i.id,
-            move |member, after| {
-                serde_json::json!({
-                    "assigneeUsernames": [member],
-                    "types": ["ISSUE"],
-                    "after": after,
-                    "updatedAfter": updated_after,
-                    "first": PAGE_SIZE,
-                })
-            },
+            move |key, after| variables(key, state, updated_after.as_deref(), after),
         )
         .await
     }
