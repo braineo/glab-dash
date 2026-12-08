@@ -97,10 +97,6 @@ impl SortDirection {
             SortDirection::Desc => "↓",
         }
     }
-
-    pub fn from_str(s: &str) -> Option<Self> {
-        s.parse().ok()
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +105,6 @@ pub struct SortSpec {
     #[serde(default)]
     pub direction: SortDirection,
     /// Only read for `SortField::Label`.
-    #[serde(default)]
     pub label_scope: Option<String>,
 }
 
@@ -131,22 +126,7 @@ pub fn sort_issues(
     specs: &[SortSpec],
     label_orders: &LabelOrders,
 ) {
-    if specs.is_empty() {
-        return;
-    }
-    indices.sort_by(|&a, &b| {
-        for spec in specs {
-            let ord = compare_issue(&issues[a], &issues[b], spec, label_orders);
-            let ord = match spec.direction {
-                SortDirection::Asc => ord,
-                SortDirection::Desc => ord.reverse(),
-            };
-            if ord != Ordering::Equal {
-                return ord;
-            }
-        }
-        Ordering::Equal
-    });
+    sort_by_specs(indices, issues, specs, label_orders, compare_issue);
 }
 
 pub fn sort_mrs(
@@ -155,21 +135,28 @@ pub fn sort_mrs(
     specs: &[SortSpec],
     label_orders: &LabelOrders,
 ) {
-    if specs.is_empty() {
-        return;
-    }
+    sort_by_specs(indices, mrs, specs, label_orders, compare_mr);
+}
+
+fn sort_by_specs<T>(
+    indices: &mut [usize],
+    items: &[T],
+    specs: &[SortSpec],
+    label_orders: &LabelOrders,
+    compare: fn(&T, &T, &SortSpec, &LabelOrders) -> Ordering,
+) {
     indices.sort_by(|&a, &b| {
-        for spec in specs {
-            let ord = compare_mr(&mrs[a], &mrs[b], spec, label_orders);
-            let ord = match spec.direction {
-                SortDirection::Asc => ord,
-                SortDirection::Desc => ord.reverse(),
-            };
-            if ord != Ordering::Equal {
-                return ord;
-            }
-        }
-        Ordering::Equal
+        specs
+            .iter()
+            .map(|spec| {
+                let ord = compare(&items[a], &items[b], spec, label_orders);
+                match spec.direction {
+                    SortDirection::Asc => ord,
+                    SortDirection::Desc => ord.reverse(),
+                }
+            })
+            .find(|ord| ord.is_ne())
+            .unwrap_or(Ordering::Equal)
     });
 }
 

@@ -22,7 +22,6 @@ pub struct User {
 pub struct ProjectLabel {
     pub id: u64,
     pub name: String,
-    #[serde(default)]
     pub color: Option<String>,
 }
 
