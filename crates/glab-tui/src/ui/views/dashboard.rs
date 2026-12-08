@@ -188,11 +188,16 @@ impl IterationBoardState {
         } else {
             configured.to_vec()
         };
+        // Runs on every refresh: a column keeps its list, and so its cursor.
+        let mut old = std::mem::take(&mut self.columns);
         self.columns = columns
             .into_iter()
-            .map(|column| StatusColumn {
-                column,
-                list: ItemList::default(),
+            .map(|column| {
+                let list = old
+                    .iter_mut()
+                    .find(|c| c.column.name == column.name)
+                    .map_or_else(ItemList::default, |c| std::mem::take(&mut c.list));
+                StatusColumn { column, list }
             })
             .collect();
         if self.focused_column >= self.columns.len() {
@@ -1065,6 +1070,7 @@ pub fn compute_health(
     for (i, list) in lists.iter_mut().enumerate() {
         if let Some(h) = prev_health {
             list.table_state = h.lists[i].table_state;
+            list.restore(issues, h.lists[i].anchor(issues).as_deref());
         }
         list.clamp_selection();
     }
@@ -1169,6 +1175,28 @@ mod tests {
 
         assert_eq!(board.columns[0].list.indices.len(), 1); // "No Status"
         assert_eq!(board.columns[1].list.indices.len(), 1); // "In Progress"
+    }
+
+    #[test]
+    fn a_refresh_rebuilding_the_columns_keeps_the_cursor() {
+        let columns = [KanbanColumn {
+            name: "No Status".to_string(),
+            statuses: vec![String::new()],
+        }];
+        let iter = iteration("gid://gitlab/Iteration/1");
+        let issues: Vec<Issue> = (1..=3)
+            .map(|id| make_issue(id, Some("gid://gitlab/Iteration/1")))
+            .collect();
+        let mut board = IterationBoardState::default();
+        board.build_columns(&[], &columns);
+        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
+        board.columns[0].list.table_state.select(Some(2));
+        let picked = board.selected_issue(&issues).unwrap().id.clone();
+
+        board.build_columns(&[], &columns);
+        board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
+
+        assert_eq!(board.selected_issue(&issues).unwrap().id, picked);
     }
 
     #[test]
