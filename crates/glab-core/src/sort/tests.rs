@@ -28,22 +28,14 @@ fn make_issue(iid: u64, title: &str, labels: &[&str], updated_days_ago: i64) -> 
         title: title.to_string(),
         state: "opened".to_string(),
         author: Some(make_user("author")),
-        assignees: vec![],
         labels: labels
             .iter()
             .map(std::string::ToString::to_string)
             .collect(),
-        milestone: None,
         created_at: Utc::now() - Duration::days(updated_days_ago + 10),
         updated_at: Utc::now() - Duration::days(updated_days_ago),
-        closed_at: None,
-        web_url: String::new(),
-        description: None,
-        user_notes_count: 0,
         reference: format!("org/repo#{iid}"),
-        status: None,
-        iteration: None,
-        weight: None,
+        ..Default::default()
     }
 }
 

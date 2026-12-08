@@ -27,17 +27,10 @@ fn make_issue(
             .iter()
             .map(std::string::ToString::to_string)
             .collect(),
-        milestone: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
-        closed_at: None,
-        web_url: String::new(),
-        description: None,
-        user_notes_count: 0,
         reference: format!("{project}#1"),
-        status: None,
-        iteration: None,
-        weight: None,
+        ..Default::default()
     }
 }
 
@@ -58,24 +51,14 @@ fn make_mr(
         author: Some(make_user("author")),
         assignees: assignees.iter().map(|u| make_user(u)).collect(),
         reviewers: reviewers.iter().map(|u| make_user(u)).collect(),
-        labels: Vec::new(),
-        milestone: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
-        web_url: None,
-        description: None,
         draft,
         source_branch: "feature".to_string(),
         target_branch: "main".to_string(),
-        head_pipeline: None,
-        user_notes_count: None,
         reference: format!("{project}!1"),
         approved_by: approved_by.iter().map(|u| make_user(u)).collect(),
-        diff_stats_summary: None,
-        approved: None,
-        resolvable_discussions_count: None,
-        resolved_discussions_count: None,
-        detailed_merge_status: None,
+        ..Default::default()
     }
 }
 
