@@ -97,7 +97,6 @@ impl FocusedItem {
     }
 }
 
-/// One paginated walk of the closed-issue fetch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClosedWalk {
     Namespace(String),
@@ -130,8 +129,13 @@ pub enum AsyncMsg {
     /// (`project_path`, iid, `new_status_name`)
     IssueStatusUpdated(Result<(String, String, String)>),
     LabelsLoaded(Vec<ProjectLabel>),
-    /// (statuses, project, `issue_db_id`, iid, `close_only`)
-    StatusesLoaded(Result<Vec<WorkItemStatus>>, String, String, String, bool),
+    /// (statuses, project, (`issue_db_id`, iid) of the chord to open or `None` in the background, `close_only`)
+    StatusesLoaded(
+        Result<Vec<WorkItemStatus>>,
+        String,
+        Option<(String, String)>,
+        bool,
+    ),
     IterationsLoaded(Result<Vec<Iteration>>),
     /// (result, `issue_id`, `new_iteration`)
     IterationUpdated(Result<()>, String, Option<Iteration>),
@@ -447,7 +451,6 @@ impl App {
     /// The single place refilter / refresh / health calls live; handlers never
     /// call them directly.
     fn reconcile(&mut self) {
-        // Copy flags to avoid borrowing self while calling &mut self methods.
         let d = std::mem::take(&mut self.ui.dirty);
         if !d.any() {
             return;

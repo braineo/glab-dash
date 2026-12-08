@@ -164,5 +164,5 @@ fn test_empty_specs_preserves_order() {
     let issues = vec![make_issue(3, "C", &[], 0), make_issue(1, "A", &[], 0)];
     let mut indices: Vec<usize> = vec![0, 1];
     sort_issues(&mut indices, &issues, &[], &LabelOrders::default());
-    assert_eq!(indices, vec![0, 1]); // unchanged
+    assert_eq!(indices, vec![0, 1]);
 }

@@ -24,7 +24,7 @@ pub(super) fn closed_walks(config: &Config) -> Vec<ClosedWalk> {
 impl App {
     pub fn fetch_all(&mut self) {
         if self.fetch_in_flight() {
-            return; // a refresh is already running — don't stack another cycle
+            return;
         }
         self.ui.loading = true;
         self.ui.fetch_started_at = Some(std::time::Instant::now());
@@ -158,13 +158,11 @@ impl App {
         let mut tasks = Vec::new();
         for project in self.ctx.config.all_tracking_projects() {
             if self.data.work_item_statuses.contains_key(&project) {
-                continue; // already cached
+                continue;
             }
             tasks.push(self.ctx.spawn(|client| async move {
                 let result = client.fetch_work_item_statuses(&project).await;
-                // Empty issue id and iid mark this a background fetch rather
-                // than a chord popup trigger.
-                AsyncMsg::StatusesLoaded(result, project, String::new(), String::new(), false)
+                AsyncMsg::StatusesLoaded(result, project, None, false)
             }));
         }
         tasks

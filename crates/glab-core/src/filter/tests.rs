@@ -179,7 +179,6 @@ fn test_mr_filter_approved_by() {
         Op::NotContains,
         "$me",
     )];
-    // "me" hasn't approved, so NotContains should be true
     assert!(matches_mr(&mr, &approved_by_me, "me"));
     // charlie has approved
     assert!(!matches_mr(&mr, &approved_by_me, "charlie"));
