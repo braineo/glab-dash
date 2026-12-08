@@ -447,6 +447,7 @@ fn register(colors: impl IntoIterator<Item = Rgb>) -> (f64, f64) {
 fn chip_palette() -> [Rgb; CHIP_COUNT] {
     let (l, c) = register(accents());
     let start = Oklch::from_color(theme().blue).hue;
+    #[expect(clippy::cast_precision_loss)]
     std::array::from_fn(|i| {
         fit_gamut(Oklch::new(
             l,

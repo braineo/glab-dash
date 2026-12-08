@@ -29,7 +29,7 @@ CI enforces, and `make all` runs:
 
 Run `make lint` before committing.
 
-Pedantic lint exceptions belong in `[workspace.lints.clippy]` in the root `Cargo.toml`, not in new `#[allow(...)]` attributes.
+A pedantic lint that is wrong for the whole codebase is allowed in `[workspace.lints.clippy]` in the root `Cargo.toml`. A lint that is right in general but wrong at one spot gets `#[expect(...)]` there, which warns once it stops firing. Never a new `#[allow(...)]`.
 
 **No defensive serde parsing**: no `#[serde(default)]` on GraphQL response structs. `Option<T>` already covers nullable fields.
 
