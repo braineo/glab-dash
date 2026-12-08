@@ -827,6 +827,13 @@ fn render_quick_stats(
     render_member_table(frame, parts[1], config, active_team, issues, mrs);
 }
 
+fn counted(count: usize, label: &'static str) -> [Span<'static>; 2] {
+    [
+        Span::styled(count.to_string(), styles::bold(styles::text_bright())),
+        Span::styled(label, styles::fg(styles::text_dim())),
+    ]
+}
+
 fn render_stats_summary(
     frame: &mut Frame,
     area: Rect,
@@ -838,10 +845,7 @@ fn render_stats_summary(
         .iter()
         .filter(|i| config.is_tracking_project(i.project_path()))
         .count();
-    let external_issues = issues
-        .iter()
-        .filter(|i| !config.is_tracking_project(i.project_path()))
-        .count();
+    let external_issues = issues.len() - tracking_issues;
     let unassigned_issues = issues.iter().filter(|i| i.assignees.is_empty()).count();
     let open_mrs = mrs.iter().filter(|m| m.is_open()).count();
     let draft_mrs = mrs.iter().filter(|m| m.draft).count();
@@ -854,22 +858,12 @@ fn render_stats_summary(
         })
         .count();
 
-    let mut issue_spans = vec![
-        Span::styled(
-            format!(" {} ", styles::ICON_ISSUES),
-            styles::section_header_style(),
-        ),
-        Span::styled(
-            format!("{tracking_issues}"),
-            styles::bold(styles::text_bright()),
-        ),
-        Span::styled(" tracking  ", styles::fg(styles::text_dim())),
-        Span::styled(
-            format!("{external_issues}"),
-            styles::bold(styles::text_bright()),
-        ),
-        Span::styled(" external", styles::fg(styles::text_dim())),
-    ];
+    let mut issue_spans = vec![Span::styled(
+        format!(" {} ", styles::ICON_ISSUES),
+        styles::section_header_style(),
+    )];
+    issue_spans.extend(counted(tracking_issues, " tracking  "));
+    issue_spans.extend(counted(external_issues, " external"));
     if unassigned_issues > 0 {
         issue_spans.push(Span::styled("  ", Style::default()));
         issue_spans.push(Span::styled(
@@ -878,16 +872,12 @@ fn render_stats_summary(
         ));
     }
 
-    let mut mr_spans = vec![
-        Span::styled(
-            format!(" {} ", styles::ICON_MRS),
-            styles::section_header_style(),
-        ),
-        Span::styled(format!("{open_mrs}"), styles::bold(styles::text_bright())),
-        Span::styled(" open  ", styles::fg(styles::text_dim())),
-        Span::styled(format!("{draft_mrs}"), styles::bold(styles::text_bright())),
-        Span::styled(" draft", styles::fg(styles::text_dim())),
-    ];
+    let mut mr_spans = vec![Span::styled(
+        format!(" {} ", styles::ICON_MRS),
+        styles::section_header_style(),
+    )];
+    mr_spans.extend(counted(open_mrs, " open  "));
+    mr_spans.extend(counted(draft_mrs, " draft"));
     if my_review_mrs > 0 {
         mr_spans.push(Span::styled("  ", Style::default()));
         mr_spans.push(Span::styled(
@@ -1096,6 +1086,16 @@ mod tests {
     use super::*;
     use glab_core::domain::Issue;
 
+    fn iteration(id: &str) -> glab_core::domain::Iteration {
+        glab_core::domain::Iteration {
+            id: id.to_string(),
+            title: Some("Sprint 1".to_string()),
+            start_date: None,
+            due_date: None,
+            state: "current".to_string(),
+        }
+    }
+
     fn make_issue(id: u64, iteration_id: Option<&str>) -> Issue {
         Issue {
             id: id.to_string(),
@@ -1105,13 +1105,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             reference: format!("test/project#{id}"),
-            iteration: iteration_id.map(|id| glab_core::domain::Iteration {
-                id: id.to_string(),
-                title: Some("Sprint 1".to_string()),
-                start_date: None,
-                due_date: None,
-                state: "current".to_string(),
-            }),
+            iteration: iteration_id.map(iteration),
             ..Default::default()
         }
     }
@@ -1122,11 +1116,9 @@ mod tests {
         assert!(board.columns.is_empty());
 
         let iter = glab_core::domain::Iteration {
-            id: "gid://gitlab/Iteration/1".to_string(),
-            title: Some("Sprint 1".to_string()),
             start_date: Some("2026-04-01".to_string()),
             due_date: Some("2026-04-14".to_string()),
-            state: "current".to_string(),
+            ..iteration("gid://gitlab/Iteration/1")
         };
         let issues = vec![
             make_issue(1, Some("gid://gitlab/Iteration/1")),
@@ -1159,13 +1151,7 @@ mod tests {
             ..Default::default()
         };
 
-        let iter = glab_core::domain::Iteration {
-            id: "gid://gitlab/Iteration/1".to_string(),
-            title: Some("Sprint 1".to_string()),
-            start_date: None,
-            due_date: None,
-            state: "current".to_string(),
-        };
+        let iter = iteration("gid://gitlab/Iteration/1");
 
         let mut in_progress = make_issue(1, Some("gid://gitlab/Iteration/1"));
         in_progress.status = Some(glab_core::domain::StatusValue {
