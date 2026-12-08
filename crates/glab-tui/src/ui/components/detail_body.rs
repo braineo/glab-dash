@@ -129,10 +129,7 @@ impl DetailBody {
 
     #[cfg(test)]
     pub fn text(&self) -> Vec<String> {
-        self.lines
-            .iter()
-            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect()
+        self.lines.iter().map(ToString::to_string).collect()
     }
 
     /// `true` when the key was one of these, so a caller can try its own.

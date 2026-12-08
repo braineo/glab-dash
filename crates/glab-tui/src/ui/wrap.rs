@@ -182,10 +182,7 @@ mod tests {
     }
 
     fn lines(rendered: &[Line<'static>]) -> Vec<String> {
-        rendered
-            .iter()
-            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect()
+        rendered.iter().map(ToString::to_string).collect()
     }
 
     fn spans(text: &str) -> Vec<Span<'static>> {

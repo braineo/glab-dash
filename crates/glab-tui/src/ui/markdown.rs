@@ -428,10 +428,7 @@ mod tests {
     use super::render;
 
     fn rows(lines: &[ratatui::text::Line<'static>]) -> Vec<String> {
-        lines
-            .iter()
-            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect()
+        lines.iter().map(ToString::to_string).collect()
     }
 
     #[test]
