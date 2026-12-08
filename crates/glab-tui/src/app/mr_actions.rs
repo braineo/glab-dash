@@ -136,11 +136,7 @@ fn confirm(
         message: format!("{verb} MR !{iid}?"),
         on_accept: Some(Box::new(move |app| {
             if let Some(state) = optimistic
-                && let Some(pos) = app
-                    .data
-                    .mrs
-                    .iter()
-                    .position(|m| m.project_path() == project && m.iid == iid)
+                && let Some(pos) = super::mr_position(&app.data, &project, &iid)
             {
                 app.data.mrs[pos].state = state.to_string();
                 app.data.mrs[pos].updated_at = chrono::Utc::now();

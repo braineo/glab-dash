@@ -81,12 +81,8 @@ impl App {
                 }
             }
             Some(FocusedItem::Mr { project, iid }) => {
-                if let Some(mr) = self
-                    .data
-                    .mrs
-                    .iter_mut()
-                    .find(|m| m.iid == iid && m.project_path() == project)
-                {
+                if let Some(pos) = super::mr_position(&self.data, &project, &iid) {
+                    let mr = &mut self.data.mrs[pos];
                     mr_actions::update_labels(
                         mr,
                         labels,
@@ -108,12 +104,8 @@ impl App {
                 }
             }
             Some(FocusedItem::Mr { project, iid }) => {
-                if let Some(mr) = self
-                    .data
-                    .mrs
-                    .iter_mut()
-                    .find(|m| m.iid == iid && m.project_path() == project)
-                {
+                if let Some(pos) = super::mr_position(&self.data, &project, &iid) {
+                    let mr = &mut self.data.mrs[pos];
                     mr_actions::update_assignee(mr, username, &self.ctx, &mut self.ui);
                 }
             }
@@ -155,15 +147,10 @@ impl App {
                 self.enter_detail(View::IssueDetail);
             }
             Some(FocusedItem::Mr { project, iid }) => {
-                let Some(mr) = self
-                    .data
-                    .mrs
-                    .iter()
-                    .find(|m| m.iid == iid && m.project_path() == project)
-                    .cloned()
-                else {
+                let Some(pos) = super::mr_position(&self.data, &project, &iid) else {
                     return;
                 };
+                let mr = self.data.mrs[pos].clone();
                 self.open_mr_detail(mr);
                 self.enter_detail(View::MrDetail);
             }
@@ -174,26 +161,21 @@ impl App {
 
     /// Does not switch the view: the caller decides what to stack.
     pub(super) fn open_issue_detail(&mut self, issue: Issue) {
-        let item = issue.item_ref();
-        let gid = issue.gid().to_string();
+        self.load_detail(&issue);
         self.ui.views.issue_detail.open(issue);
-        self.fetch_notes(item);
-        self.ui.pending_cmds.push(crate::cmd::Cmd::FetchRelated {
-            kind: ItemKind::Issue,
-            gid,
-        });
-        self.ui.dirty.selection = true;
     }
 
     /// Does not switch the view: the caller decides what to stack.
     pub(super) fn open_mr_detail(&mut self, mr: MergeRequest) {
-        let item = mr.item_ref();
-        let gid = mr.gid().to_string();
+        self.load_detail(&mr);
         self.ui.views.mr_detail.open(mr);
-        self.fetch_notes(item);
+    }
+
+    fn load_detail(&mut self, item: &impl Item) {
+        self.fetch_notes(item.item_ref());
         self.ui.pending_cmds.push(crate::cmd::Cmd::FetchRelated {
-            kind: ItemKind::MergeRequest,
-            gid,
+            kind: item.kind(),
+            gid: item.gid().to_string(),
         });
         self.ui.dirty.selection = true;
     }
