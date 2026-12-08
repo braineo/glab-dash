@@ -5,11 +5,10 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use strum::IntoStaticStr;
 
 use glab_core::domain::Issue;
 
-use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload, state_value};
+use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload};
 use crate::wire::{RootIssuesQuery, WorkItem, WorkItemsQuery};
 
 /// Deserialized straight into [`glab_core::domain::Issue`].
@@ -61,31 +60,21 @@ const WORK_ITEM_FIELDS: &str = r"
     }
 ";
 
-/// `None` asks for every state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum IssueState {
-    Opened,
-    Closed,
-}
-
 impl GitLabClient {
     /// Walks each namespace's descendant projects too.  `updated_after` is an
     /// ISO 8601 timestamp restricting the walk to issues touched since.
     pub async fn list_namespace_issues(
         &self,
         namespaces: &[String],
-        state: Option<IssueState>,
         updated_after: Option<&str>,
     ) -> Result<Vec<Issue>> {
         let query = document(
             r"
-            query listWorkItems($path: ID!, $state: IssuableState, $updatedAfter: Time, $after: String, $first: Int) {
+            query listWorkItems($path: ID!, $updatedAfter: Time, $after: String, $first: Int) {
                 namespace(fullPath: $path) {
                     workItems(
                         includeDescendants: true
                         types: [ISSUE]
-                        state: $state
                         updatedAfter: $updatedAfter
                         after: $after
                         first: $first
@@ -109,7 +98,6 @@ impl GitLabClient {
             move |namespace, after| {
                 serde_json::json!({
                     "path": namespace,
-                    "state": state_value(state),
                     "updatedAfter": updated_after,
                     "after": after,
                     "first": PAGE_SIZE,
@@ -123,15 +111,13 @@ impl GitLabClient {
     pub async fn list_assigned_issues(
         &self,
         members: &[String],
-        state: Option<IssueState>,
         updated_after: Option<&str>,
     ) -> Result<Vec<Issue>> {
         let query = document(
             r"
-            query listAssignedIssues($assigneeUsernames: [String!], $state: IssuableState, $types: [IssueType!], $after: String, $updatedAfter: Time, $first: Int) {
+            query listAssignedIssues($assigneeUsernames: [String!], $types: [IssueType!], $after: String, $updatedAfter: Time, $first: Int) {
                 issues(
                     assigneeUsernames: $assigneeUsernames
-                    state: $state
                     types: $types
                     after: $after
                     updatedAfter: $updatedAfter
@@ -155,7 +141,6 @@ impl GitLabClient {
             move |member, after| {
                 serde_json::json!({
                     "assigneeUsernames": [member],
-                    "state": state_value(state),
                     "types": ["ISSUE"],
                     "after": after,
                     "updatedAfter": updated_after,

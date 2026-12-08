@@ -1,4 +1,4 @@
-use glab_api::{GitLabClient, IssueState, MrState};
+use glab_api::{GitLabClient, MrState};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -68,7 +68,7 @@ async fn follows_the_cursor_to_the_last_page() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], Some(IssueState::Opened), None)
+        .list_namespace_issues(&["g/p".to_string()], None)
         .await
         .unwrap();
 
@@ -88,7 +88,7 @@ async fn resumes_from_the_cursor_the_previous_page_returned() {
     .await;
 
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .list_namespace_issues(&["g/p".to_string()], None)
         .await
         .unwrap();
 
@@ -119,7 +119,7 @@ async fn deduplicates_across_namespaces() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/a".to_string(), "g/b".to_string()], None, None)
+        .list_namespace_issues(&["g/a".to_string(), "g/b".to_string()], None)
         .await
         .unwrap();
 
@@ -138,7 +138,7 @@ async fn top_level_errors_fail_the_call() {
     .await;
 
     let err = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .list_namespace_issues(&["g/p".to_string()], None)
         .await
         .unwrap_err();
 
@@ -188,7 +188,7 @@ async fn retries_a_page_the_transport_failed() {
     let client = GitLabClient::new(&server.uri(), "token").unwrap();
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .list_namespace_issues(&["g/p".to_string()], None)
         .await
         .unwrap();
 
@@ -199,7 +199,7 @@ async fn retries_a_page_the_transport_failed() {
 async fn issue_from(work_item: Value) -> glab_core::domain::Issue {
     let (_server, client) = mock_graphql(vec![work_item_page(&[work_item], None)]).await;
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .list_namespace_issues(&["g/p".to_string()], None)
         .await
         .unwrap()
         .pop()

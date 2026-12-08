@@ -1,11 +1,10 @@
-mod debug;
 mod logging;
 mod onboarding;
 #[cfg(test)]
 mod onboarding_tests;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use glab_api::GitLabClient;
 use glab_config::Config;
 use glab_store::Db;
@@ -15,28 +14,12 @@ use tokio::sync::mpsc;
 /// Ultra-fast TUI for managing GitLab issues and merge requests across teams.
 #[derive(Parser)]
 #[command(name = "glab-dash", version, about)]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Exercise the fetch paths without a terminal; results go to the log file.
-    Debug,
-}
+struct Cli;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let _log_guard = logging::init()?;
-    match Cli::parse().command {
-        Some(Command::Debug) => debug::run().await,
-        None => run_dashboard().await,
-    }
-}
-
-/// Runs onboarding first when there is no config.
-async fn run_dashboard() -> Result<()> {
+    Cli::parse();
     let config = if onboarding::needs_onboarding() {
         onboarding::run_onboarding().await?
     } else {
