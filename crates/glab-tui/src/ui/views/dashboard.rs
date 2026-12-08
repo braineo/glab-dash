@@ -938,10 +938,7 @@ fn render_member_table(
     issues: &[Issue],
     mrs: &[MergeRequest],
 ) {
-    let members = match active_team {
-        Some(idx) => config.team_members(idx),
-        None => config.all_members(),
-    };
+    let members = config.members(active_team);
 
     let rows: Vec<Row> = members
         .iter()
