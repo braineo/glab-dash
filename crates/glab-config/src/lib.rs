@@ -156,7 +156,7 @@ impl Config {
     }
 }
 
-fn config_path() -> Result<PathBuf> {
+pub fn config_path() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("GLAB_DASH_CONFIG") {
         return Ok(PathBuf::from(p));
     }

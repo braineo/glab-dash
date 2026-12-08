@@ -1,10 +1,9 @@
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
 use glab_api::GitLabClient;
-use glab_config::{Config, FilterPreset};
+use glab_config::{Config, FilterPreset, config_path};
 use glab_core::filter::{Field, FilterCondition, Op};
 use glab_core::sort::label_order::LabelOrders;
 use glab_core::team::Team;
@@ -295,12 +294,4 @@ fn prompt_optional(prompt: &str) -> Result<String> {
     let mut input = String::new();
     io::stdin().lock().read_line(&mut input)?;
     Ok(input.trim().to_string())
-}
-
-fn config_path() -> Result<PathBuf> {
-    if let Ok(p) = std::env::var("GLAB_DASH_CONFIG") {
-        return Ok(PathBuf::from(p));
-    }
-    let config_dir = dirs::config_dir().context("Could not determine config directory")?;
-    Ok(config_dir.join("glab-dash").join("config.toml"))
 }
