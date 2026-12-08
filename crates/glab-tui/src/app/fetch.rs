@@ -208,43 +208,24 @@ impl App {
         tokio::spawn(async move {
             let ua = updated_after.as_deref();
             let t0 = std::time::Instant::now();
-            let tracking = client.list_project_mrs(&tracking_projects, state, ua).await;
-            match &tracking {
-                Ok(t) => tracing::info!(
-                    count = t.len(),
-                    elapsed_ms = t0.elapsed().as_millis(),
-                    "list_project_mrs ✓"
-                ),
-                Err(e) => tracing::warn!(
-                    error = ?e,
-                    elapsed_ms = t0.elapsed().as_millis(),
-                    "list_project_mrs ✗"
-                ),
+            let (tracking, external) = tokio::join!(
+                client.list_project_mrs(&tracking_projects, state, ua),
+                client.list_user_mrs(&members, state, ua),
+            );
+            let join_ms = t0.elapsed().as_millis(); // both legs, not each
+            for (op, res) in [("project", &tracking), ("user", &external)] {
+                match res {
+                    Ok(v) => tracing::info!(op, count = v.len(), join_ms, "mrs leg ✓"),
+                    Err(e) => tracing::warn!(op, error = ?e, join_ms, "mrs leg ✗"),
+                }
             }
-            let t1 = std::time::Instant::now();
-
-            let external = client
-                .list_user_mrs(&members, state, ua)
-                .await
-                // Instance-wide; the per-project walk above already returned
-                // the ones inside a tracking project.
-                .map(|mrs| {
-                    mrs.into_iter()
-                        .filter(|m| !config.is_tracking_project(m.project_path()))
-                        .collect::<Vec<_>>()
-                });
-            match &external {
-                Ok(e) => tracing::info!(
-                    count = e.len(),
-                    elapsed_ms = t1.elapsed().as_millis(),
-                    "list_user_mrs ✓"
-                ),
-                Err(e) => tracing::warn!(
-                    error = ?e,
-                    elapsed_ms = t1.elapsed().as_millis(),
-                    "list_user_mrs ✗"
-                ),
-            }
+            // Instance-wide; the per-project walk already returned the ones
+            // inside a tracking project.
+            let external = external.map(|mrs| {
+                mrs.into_iter()
+                    .filter(|m| !config.is_tracking_project(m.project_path()))
+                    .collect::<Vec<_>>()
+            });
             let result = match (tracking, external) {
                 (Ok(t), Ok(e)) => Ok((t, e)),
                 (Err(e), _) | (_, Err(e)) => Err(e),
@@ -260,17 +241,16 @@ impl App {
         let projects = self.ctx.config.all_tracking_projects();
         let tx = self.ctx.async_tx.clone();
         tokio::spawn(async move {
-            let mut all_labels = Vec::new();
+            let fetched =
+                futures::future::join_all(projects.iter().map(|p| client.list_project_labels(p)))
+                    .await;
             let mut seen_ids = std::collections::HashSet::new();
-            for project in &projects {
-                if let Ok(labels) = client.list_project_labels(project).await {
-                    for label in labels {
-                        if seen_ids.insert(label.id) {
-                            all_labels.push(label);
-                        }
-                    }
-                }
-            }
+            let all_labels = fetched
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|label| seen_ids.insert(label.id))
+                .collect();
             let _ = tx.send(AsyncMsg::LabelsLoaded(Ok(all_labels)));
         })
     }
