@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::cmd::Cmd;
 use glab_core::domain::RelatedItem;
 use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
@@ -10,12 +12,16 @@ impl App {
         match msg {
             AsyncMsg::IssuesLoaded(result, incremental) => match result {
                 Ok(issues) => {
+                    let fetched: HashSet<String> = issues.iter().map(|i| i.id.clone()).collect();
                     self.merge_issues(issues, incremental);
-                    // Snapshot open + closed for the DB before filtering to
-                    // open-only in memory.
-                    self.ui
-                        .pending_cmds
-                        .push(Cmd::PersistIssuesFull(self.data.issues.clone()));
+                    // Before the open-only filter, so the closed ones reach
+                    // the DB.  An incremental fetch changed only what it
+                    // returned.
+                    let mut snapshot = self.data.issues.clone();
+                    if incremental {
+                        snapshot.retain(|i| fetched.contains(&i.id));
+                    }
+                    self.ui.pending_cmds.push(Cmd::PersistIssuesFull(snapshot));
                     self.sync_detail_snapshots();
                     self.data.issues.retain(Issue::is_open);
                     self.ui.error = None;
@@ -29,14 +35,15 @@ impl App {
                 }
             },
             AsyncMsg::MrsLoaded(result, incremental) => match result {
-                Ok((tracking, external)) => {
-                    let mrs: Vec<_> = tracking.into_iter().chain(external).collect();
+                Ok(mrs) => {
+                    let fetched: HashSet<String> = mrs.iter().map(|m| m.id.clone()).collect();
                     self.merge_mrs(mrs, incremental);
-                    // Snapshot open + closed for the DB before filtering to
-                    // open-only in memory.
-                    self.ui
-                        .pending_cmds
-                        .push(Cmd::PersistMrsFull(self.data.mrs.clone()));
+                    // As for issues above.
+                    let mut snapshot = self.data.mrs.clone();
+                    if incremental {
+                        snapshot.retain(|m| fetched.contains(&m.id));
+                    }
+                    self.ui.pending_cmds.push(Cmd::PersistMrsFull(snapshot));
                     self.sync_detail_snapshots();
                     self.data.mrs.retain(MergeRequest::is_open);
                     self.record_fetch_done();
@@ -82,7 +89,7 @@ impl App {
             AsyncMsg::ActionDone(result) => {
                 self.ui.loading = false;
                 match result {
-                    Ok(_msg) => {
+                    Ok(()) => {
                         self.ui.error = None;
                         self.ui.pending_cmds.push(Cmd::FetchAll);
                     }
@@ -95,12 +102,12 @@ impl App {
                 self.ui.loading = false;
                 match result {
                     Ok(issue) => {
+                        self.ui
+                            .pending_cmds
+                            .push(Cmd::PersistIssuesFull(vec![issue.clone()]));
                         if let Some(pos) = self.data.issues.iter().position(|e| e.id == issue.id) {
                             self.data.issues[pos] = issue;
                         }
-                        self.ui
-                            .pending_cmds
-                            .push(Cmd::PersistIssuesFull(self.data.issues.clone()));
                         self.sync_detail_snapshots();
                         self.data.issues.retain(Issue::is_open);
                         self.ui.error = None;
@@ -155,12 +162,10 @@ impl App {
                     Err(e) => self.show_error(format!("{e:#}")),
                 }
             }
-            AsyncMsg::LabelsLoaded(result) => {
-                if let Ok(labels) = result {
-                    self.data.labels = labels;
-                    self.ui.dirty.labels = true;
-                    self.ui.pending_cmds.push(Cmd::PersistLabels);
-                }
+            AsyncMsg::LabelsLoaded(labels) => {
+                self.data.labels = labels;
+                self.ui.dirty.labels = true;
+                self.ui.pending_cmds.push(Cmd::PersistLabels);
             }
             AsyncMsg::StatusesLoaded(result, project, issue_id, iid, close_only) => {
                 self.ui.loading = false;
@@ -245,7 +250,7 @@ impl App {
                     self.data.unplanned_work_cache.extend(dates);
                 }
                 self.data.unplanned_work_state = FetchState::Done;
-                self.ui.dirty.issues = true;
+                self.compute_iteration_health();
                 self.ui.pending_cmds.push(Cmd::PersistUnplannedWork);
             }
         }
@@ -325,8 +330,8 @@ impl App {
     /// Runs before closed items are dropped, so closing an issue updates its
     /// detail rather than emptying it.
     fn sync_detail_snapshots(&mut self) {
-        sync_snapshot(&mut self.ui.views.issue_detail.issue, &self.data.issues);
-        sync_snapshot(&mut self.ui.views.mr_detail.mr, &self.data.mrs);
+        sync_snapshot(&mut self.ui.views.issue_detail.item, &self.data.issues);
+        sync_snapshot(&mut self.ui.views.mr_detail.item, &self.data.mrs);
     }
 }
 

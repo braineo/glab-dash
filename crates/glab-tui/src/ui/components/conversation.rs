@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -179,7 +179,7 @@ fn push_thread(body: &mut DetailBody, conv: &Conversation, index: usize, width: 
     if folded && !replies.is_empty() {
         head.push(Span::styled(
             format!("  {} {} more", styles::ICON_ARROW, replies.len()),
-            Style::default().fg(styles::text_dim()),
+            styles::fg(styles::text_dim()),
         ));
     }
     let head_row = Row::Thread {
@@ -215,7 +215,7 @@ fn push_thread(body: &mut DetailBody, conv: &Conversation, index: usize, width: 
     }
     for (i, reply) in replies.iter().enumerate() {
         let row = body_row(i + 1);
-        let elbow = Span::styled(REPLY_ELBOW, Style::default().fg(styles::text_dim()));
+        let elbow = Span::styled(REPLY_ELBOW, styles::fg(styles::text_dim()));
         body.push(
             row,
             detail_body::indented(&[rail.clone(), elbow], Line::from(head_spans(reply, false))),
@@ -239,7 +239,7 @@ pub fn draft_reply(conv: &Conversation, body: &DetailBody) -> Overlay {
             CommentTarget::Reply(d.id.clone())
         });
     Overlay::CommentInput {
-        input: CommentInput::default(),
+        input: Box::new(CommentInput::default()),
         autocomplete: Box::default(),
         target,
     }
@@ -249,7 +249,7 @@ pub fn draft_reply(conv: &Conversation, body: &DetailBody) -> Overlay {
 pub fn draft_edit(conv: &Conversation, body: &DetailBody) -> Option<Overlay> {
     let note = conv.note_at_cursor(body)?;
     Some(Overlay::CommentInput {
-        input: CommentInput::with_text(&note.body),
+        input: Box::new(CommentInput::with_text(&note.body)),
         autocomplete: Box::default(),
         target: CommentTarget::Edit(note.id),
     })
@@ -257,7 +257,7 @@ pub fn draft_edit(conv: &Conversation, body: &DetailBody) -> Option<Overlay> {
 
 pub fn draft_new_thread() -> Overlay {
     Overlay::CommentInput {
-        input: CommentInput::default(),
+        input: Box::new(CommentInput::default()),
         autocomplete: Box::default(),
         target: CommentTarget::NewThread,
     }
@@ -283,7 +283,7 @@ pub fn render_sticky_head(frame: &mut Frame, area: Rect, conv: &Conversation, bo
     };
     let block = Block::default()
         .borders(Borders::BOTTOM)
-        .border_style(Style::default().fg(styles::border_active()))
+        .border_style(styles::fg(styles::border_active()))
         .style(Style::default().bg(styles::overlay()));
     let inner = block.inner(card);
     frame.render_widget(Clear, card);
@@ -291,13 +291,13 @@ pub fn render_sticky_head(frame: &mut Frame, area: Rect, conv: &Conversation, bo
 
     let mut spans = vec![Span::styled(
         " \u{25B2} ",
-        Style::default().fg(styles::border_active()),
+        styles::fg(styles::border_active()),
     )];
     spans.extend(head_spans(root, thread.resolved()));
     if let Some(opening) = root.body.lines().find(|l| !l.trim().is_empty()) {
         spans.push(Span::styled(
             format!("  \u{00B7}  {}", opening.trim()),
-            Style::default().fg(styles::overlay_text_dim()),
+            styles::fg(styles::overlay_text_dim()),
         ));
     }
     let line = detail_body::fill(
@@ -312,19 +312,17 @@ fn head_spans(note: &Note, resolved: bool) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::styled(
             format!("@{}", note.author.username),
-            Style::default()
-                .fg(styles::cyan())
-                .add_modifier(Modifier::BOLD),
+            styles::bold(styles::cyan()),
         ),
         Span::styled(
             format!("  {}", ago(note.created_at)),
-            Style::default().fg(styles::text_dim()),
+            styles::fg(styles::text_dim()),
         ),
     ];
     if resolved {
         spans.push(Span::styled(
             format!("  {} resolved", styles::ICON_CHECK),
-            Style::default().fg(styles::green()),
+            styles::fg(styles::green()),
         ));
     }
     spans

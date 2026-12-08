@@ -1,8 +1,15 @@
 use glab_core::domain::{Item, ItemKind, RelatedItem};
 
-use crate::app::View;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+
+use crate::app::{Overlay, View};
 use crate::binding_group;
-use crate::keybindings::BindingGroup;
+use crate::cmd::{Effects, EventResult};
+use crate::keybindings::{BindingGroup, KeyAction};
+use crate::ui::components::conversation::{self, Conversation};
+use crate::ui::components::detail_body::DetailBody;
+use crate::ui::components::related;
 
 pub struct DetailCtx<'a> {
     pub kind: ItemKind,
@@ -44,8 +51,75 @@ binding_group! {
     }
 }
 
+/// Shared by the issue and merge request details.
+pub struct DetailState<T> {
+    /// A snapshot, not keys to look one up by: a refresh drops a closed item
+    /// from the app's data while its detail is still on screen.
+    pub item: Option<T>,
+    pub body: DetailBody,
+    pub conversation: Conversation,
+}
+
+impl<T> Default for DetailState<T> {
+    fn default() -> Self {
+        Self {
+            item: None,
+            body: DetailBody::default(),
+            conversation: Conversation::default(),
+        }
+    }
+}
+
+impl<T> DetailState<T> {
+    pub fn handle_key(
+        &mut self,
+        action: Option<KeyAction>,
+        cx: &DetailCtx<'_>,
+        overlay: &mut Overlay,
+        fx: &mut Effects<'_>,
+    ) -> EventResult {
+        let Some(action) = action else {
+            return EventResult::Bubble;
+        };
+        if self.body.handle_key(action) {
+            return EventResult::Consumed;
+        }
+        if related::handle_key(action, cx, &self.body, overlay, fx).handled() {
+            return EventResult::Consumed;
+        }
+        self.conversation
+            .handle_key(action, &mut self.body, overlay)
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn open(&mut self, item: T) {
+        self.reset();
+        self.item = Some(item);
+        self.conversation.loading = true;
+    }
+
+    /// Everything under the header.
+    pub fn render_body(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        description: Option<&str>,
+        related: &[RelatedItem],
+    ) {
+        let width = usize::from(area.width);
+        self.body.begin();
+        self.body.description(description, width);
+        related::push(&mut self.body, related, width);
+        conversation::push(&mut self.body, &self.conversation, width);
+        self.body.render(frame, area);
+        conversation::render_sticky_head(frame, area, &self.conversation, &self.body);
+    }
+}
+
 pub mod dashboard;
-pub mod filter_editor;
 pub mod issue_detail;
 pub mod issue_list;
 pub mod list_model;

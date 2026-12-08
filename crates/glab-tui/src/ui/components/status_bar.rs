@@ -27,7 +27,6 @@ pub struct StatusBarProps<'a> {
     pub team_name: &'a str,
     pub item_count: usize,
     pub loading: bool,
-    pub loading_msg: &'a str,
     pub error: Option<&'a str>,
     pub last_fetched_at: Option<u64>,
     pub last_fetch_ms: Option<u64>,
@@ -54,13 +53,8 @@ pub fn render(frame: &mut Frame, area: Rect, props: &StatusBarProps) {
     ];
 
     if props.loading {
-        let msg = if props.loading_msg.is_empty() {
-            "Loading..."
-        } else {
-            props.loading_msg
-        };
         spans.push(Span::styled(
-            format!("{} {msg}", styles::ICON_LOADING),
+            format!("{} Loading...", styles::ICON_LOADING),
             styles::draft_style(),
         ));
     } else if let Some(err) = props.error {
@@ -71,7 +65,7 @@ pub fn render(frame: &mut Frame, area: Rect, props: &StatusBarProps) {
     } else {
         spans.push(Span::styled(
             format!("{} items", props.item_count),
-            ratatui::style::Style::default().fg(styles::text()),
+            styles::fg(styles::text()),
         ));
     }
 

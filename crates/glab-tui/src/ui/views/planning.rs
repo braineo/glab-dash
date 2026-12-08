@@ -1,18 +1,16 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use crossterm::event::KeyEvent;
 
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
-use crate::ui::views::list_model::{FilterBarAction, ItemList, UserFilter};
+use crate::ui::views::list_model::{self, ItemList, UserFilter};
 use crate::ui::{RenderCtx, components, styles};
 use glab_config::Config;
 use glab_core::domain::{Issue, Iteration};
-use glab_core::sort;
 use glab_core::sort::label_order::LabelOrders;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,37 +73,10 @@ impl PlanningViewState {
         fx: &mut Effects,
     ) -> EventResult {
         let col = &mut self.columns[self.focused_column];
-        if col.filter.bar_focused {
-            match col.filter.handle_bar_key(key) {
-                FilterBarAction::Deleted => {
-                    fx.dirty.view_state = true;
-                    fx.cmds.push(Cmd::PersistViewState);
-                }
-                FilterBarAction::Unfocused | FilterBarAction::Consumed => {}
-            }
-            return EventResult::Consumed;
-        }
-
-        if col.filter.is_searching() {
-            if col.filter.handle_fuzzy_input(key) == Some(true) {
-                fx.dirty.view_state = true;
-            }
-            fx.dirty.selection = true;
-            return EventResult::Consumed;
-        }
-
-        let Some(action) = action else {
-            return EventResult::Bubble;
+        let child = list_model::handle_key(&mut col.list, &mut col.filter, key, action, fx);
+        let (false, Some(action)) = (child.handled(), action) else {
+            return child;
         };
-
-        if let Some(moved) = col.list.nav(action) {
-            if moved {
-                fx.dirty.selection = true;
-            } else {
-                *fx.needs_redraw = false;
-            }
-            return EventResult::Consumed;
-        }
 
         match action {
             KeyAction::ColumnLeft => self.move_focus_left(),
@@ -122,7 +93,6 @@ impl PlanningViewState {
                 self.toggle_layout();
                 fx.dirty.issues = true;
             }
-            KeyAction::StartSearch => self.columns[self.focused_column].filter.start_search(),
             _ => return EventResult::Bubble,
         }
         fx.dirty.selection = true;
@@ -220,26 +190,13 @@ impl PlanningViewState {
         }
 
         for (col, anchor) in self.columns.iter_mut().zip(&anchors) {
-            col.list.indices.retain(|&i| {
-                let item = &issues[i];
-                let mut haystack = item.title.to_lowercase();
-                for a in &item.assignees {
-                    haystack.push(' ');
-                    haystack.push_str(&a.username.to_lowercase());
-                }
-                for l in &item.labels {
-                    haystack.push(' ');
-                    haystack.push_str(&l.to_lowercase());
-                }
-                col.filter.fuzzy_matches(&haystack)
-            });
-            sort::sort_issues(
-                &mut col.list.indices,
+            list_model::settle_issues(
+                &mut col.list,
                 issues,
-                &col.filter.sort_specs,
+                &col.filter,
                 label_orders,
+                anchor.as_deref(),
             );
-            col.list.restore(issues, anchor.as_deref());
         }
     }
 }
@@ -309,66 +266,12 @@ fn render_column(
         .sum();
     let header_text = format!("{title}  ({count} issues, {total_weight}w)");
 
-    let border_style = if is_focused {
-        Style::default()
-            .fg(styles::blue())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(styles::text_dim())
-    };
-
-    let block = if col.filter.is_searching() || col.filter.has_query() {
-        let mut spans = vec![Span::styled(
-            format!(" {header_text} /"),
-            Style::default()
-                .fg(styles::cyan())
-                .add_modifier(Modifier::BOLD),
-        )];
-        spans.push(Span::styled(
-            col.filter.fuzzy_query.as_str(),
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD),
-        ));
-        if col.filter.is_searching() {
-            spans.push(Span::styled(
-                "\u{258e}",
-                Style::default().fg(styles::cyan()),
-            ));
-        }
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(if is_focused {
-                ratatui::widgets::BorderType::Thick
-            } else {
-                ratatui::widgets::BorderType::Rounded
-            })
-            .border_style(if col.filter.is_searching() {
-                Style::default().fg(styles::cyan())
-            } else {
-                border_style
-            })
-            .title(Line::from(spans))
-    } else {
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(if is_focused {
-                ratatui::widgets::BorderType::Thick
-            } else {
-                ratatui::widgets::BorderType::Rounded
-            })
-            .border_style(border_style)
-            .title(Span::styled(
-                header_text,
-                if is_focused {
-                    Style::default()
-                        .fg(styles::text_bright())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(styles::text())
-                },
-            ))
-    };
+    let title = list_model::search_title(&header_text, &col.filter)
+        .unwrap_or_else(|| Line::from(header_text));
+    let mut block = list_model::column_block(title, is_focused);
+    if col.filter.is_searching() {
+        block = block.border_style(styles::fg(styles::cyan()));
+    }
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -427,13 +330,10 @@ fn render_column(
                     status_icon,
                     styles::status_style(item.status_name().unwrap_or(&item.state)),
                 )),
-                Cell::from(Span::styled(iid, Style::default().fg(styles::text_dim()))),
-                Cell::from(Span::styled(
-                    title.as_str(),
-                    Style::default().fg(styles::text()),
-                )),
-                Cell::from(Span::styled(assignee, Style::default().fg(styles::cyan()))),
-                Cell::from(Span::styled(weight, Style::default().fg(styles::yellow()))),
+                Cell::from(Span::styled(iid, styles::fg(styles::text_dim()))),
+                Cell::from(Span::styled(title.as_str(), styles::fg(styles::text()))),
+                Cell::from(Span::styled(assignee, styles::fg(styles::cyan()))),
+                Cell::from(Span::styled(weight, styles::fg(styles::yellow()))),
             ])
         })
         .collect();
@@ -460,12 +360,9 @@ fn render_column(
             .iter()
             .map(|(name, count, weight)| {
                 Line::from(vec![
-                    Span::styled(format!(" {name}"), Style::default().fg(styles::cyan())),
-                    Span::styled(format!(": {count}"), Style::default().fg(styles::text())),
-                    Span::styled(
-                        format!(" ({weight}w)"),
-                        Style::default().fg(styles::text_dim()),
-                    ),
+                    Span::styled(format!(" {name}"), styles::fg(styles::cyan())),
+                    Span::styled(format!(": {count}"), styles::fg(styles::text())),
+                    Span::styled(format!(" ({weight}w)"), styles::fg(styles::text_dim())),
                 ])
             })
             .collect();
@@ -488,30 +385,16 @@ pub fn iteration_label(iter: &Iteration) -> String {
 }
 
 fn column_title(state: &PlanningViewState, col_idx: usize) -> String {
-    match state.layout_mode {
-        PlanningLayout::ThreeColumn => match col_idx {
-            0 => state.prev_iteration.as_ref().map_or_else(
-                || "\u{25c1} Previous".to_string(),
-                |i| format!("\u{25c1} {}", iteration_label(i)),
-            ),
-            1 => state.current_iteration.as_ref().map_or_else(
-                || "\u{25cf} Current".to_string(),
-                |i| format!("\u{25cf} {}", iteration_label(i)),
-            ),
-            2 => state.next_iteration.as_ref().map_or_else(
-                || "\u{25b7} Next".to_string(),
-                |i| format!("\u{25b7} {}", iteration_label(i)),
-            ),
-            _ => String::new(),
-        },
-        PlanningLayout::TwoColumn => match col_idx {
-            0 => "Other".to_string(),
-            1 => state.current_iteration.as_ref().map_or_else(
-                || "\u{25cf} Current".to_string(),
-                |i| format!("\u{25cf} {}", iteration_label(i)),
-            ),
-            _ => String::new(),
-        },
+    let title = |glyph: &str, fallback: &str, iteration: &Option<Iteration>| {
+        let label = iteration.as_ref().map(iteration_label);
+        format!("{glyph} {}", label.as_deref().unwrap_or(fallback))
+    };
+    match (&state.layout_mode, col_idx) {
+        (PlanningLayout::ThreeColumn, 0) => title("\u{25c1}", "Previous", &state.prev_iteration),
+        (PlanningLayout::ThreeColumn, 2) => title("\u{25b7}", "Next", &state.next_iteration),
+        (PlanningLayout::TwoColumn, 0) => "Other".to_string(),
+        (_, 1) => title("\u{25cf}", "Current", &state.current_iteration),
+        _ => String::new(),
     }
 }
 

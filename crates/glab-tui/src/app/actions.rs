@@ -3,9 +3,9 @@ use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
 
 use crate::ui::components::related;
 
-use super::issue_actions::IssueActions;
+use super::issue_actions;
 use super::item_actions;
-use super::mr_actions::MrActions;
+use super::mr_actions;
 use super::{App, FocusedItem, Overlay, View};
 
 impl App {
@@ -71,7 +71,13 @@ impl App {
         match self.ui.focused.clone() {
             Some(FocusedItem::Issue { id, .. }) => {
                 if let Some(issue) = self.data.issues.iter_mut().find(|i| i.id == id) {
-                    issue.update_labels(labels, &self.data.labels, &self.ctx, &mut self.ui);
+                    issue_actions::update_labels(
+                        issue,
+                        labels,
+                        &self.data.labels,
+                        &self.ctx,
+                        &mut self.ui,
+                    );
                 }
             }
             Some(FocusedItem::Mr { project, iid }) => {
@@ -81,7 +87,13 @@ impl App {
                     .iter_mut()
                     .find(|m| m.iid == iid && m.project_path() == project)
                 {
-                    mr.update_labels(labels, &self.data.labels, &self.ctx, &mut self.ui);
+                    mr_actions::update_labels(
+                        mr,
+                        labels,
+                        &self.data.labels,
+                        &self.ctx,
+                        &mut self.ui,
+                    );
                 }
             }
             None => {}
@@ -92,7 +104,7 @@ impl App {
         match self.ui.focused.clone() {
             Some(FocusedItem::Issue { id, .. }) => {
                 if let Some(issue) = self.data.issues.iter_mut().find(|i| i.id == id) {
-                    issue.update_assignee(username, &self.ctx, &mut self.ui);
+                    issue_actions::update_assignee(issue, username, &self.ctx, &mut self.ui);
                 }
             }
             Some(FocusedItem::Mr { project, iid }) => {
@@ -102,7 +114,7 @@ impl App {
                     .iter_mut()
                     .find(|m| m.iid == iid && m.project_path() == project)
                 {
-                    mr.update_assignee(username, &self.ctx, &mut self.ui);
+                    mr_actions::update_assignee(mr, username, &self.ctx, &mut self.ui);
                 }
             }
             None => {}
@@ -126,11 +138,11 @@ impl App {
     }
 
     pub(super) fn current_detail_issue(&self) -> Option<&Issue> {
-        self.ui.views.issue_detail.issue.as_ref()
+        self.ui.views.issue_detail.item.as_ref()
     }
 
     pub(super) fn current_detail_mr(&self) -> Option<&MergeRequest> {
-        self.ui.views.mr_detail.mr.as_ref()
+        self.ui.views.mr_detail.item.as_ref()
     }
 
     pub(super) fn action_open_detail(&mut self) {
@@ -165,7 +177,7 @@ impl App {
         let item = issue.item_ref();
         let gid = issue.gid().to_string();
         self.ui.views.issue_detail.open(issue);
-        self.fetch_notes_for_issue(&item.project, &item.iid);
+        self.fetch_notes(item);
         self.ui.pending_cmds.push(crate::cmd::Cmd::FetchRelated {
             kind: ItemKind::Issue,
             gid,
@@ -178,7 +190,7 @@ impl App {
         let item = mr.item_ref();
         let gid = mr.gid().to_string();
         self.ui.views.mr_detail.open(mr);
-        self.fetch_notes_for_mr(&item.project, &item.iid);
+        self.fetch_notes(item);
         self.ui.pending_cmds.push(crate::cmd::Cmd::FetchRelated {
             kind: ItemKind::MergeRequest,
             gid,

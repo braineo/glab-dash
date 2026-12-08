@@ -3,7 +3,6 @@ use crossterm::event::{KeyCode, KeyEvent};
 use crate::cmd::EventResult;
 use crate::ui::components::{chord_popup, conversation::Conversation, input, label_editor, picker};
 use crate::ui::keys;
-use crate::ui::views::filter_editor;
 
 use super::{App, Overlay, View};
 
@@ -18,7 +17,7 @@ impl App {
                 Some(&views.issue_detail.conversation),
                 views
                     .issue_detail
-                    .issue
+                    .item
                     .iter()
                     .flat_map(|i| i.author.iter().chain(&i.assignees))
                     .collect::<Vec<_>>(),
@@ -27,7 +26,7 @@ impl App {
                 Some(&views.mr_detail.conversation),
                 views
                     .mr_detail
-                    .mr
+                    .item
                     .iter()
                     .flat_map(|m| m.author.iter().chain(&m.reviewers).chain(&m.assignees))
                     .collect(),
@@ -202,30 +201,6 @@ impl App {
                     autocomplete,
                     target,
                 };
-                EventResult::Consumed
-            }
-
-            Overlay::FilterEditor(mut state) => {
-                let action = state.handle_key(key);
-                if state.step == filter_editor::EditorStep::EnterValue
-                    && state.suggestions.is_empty()
-                {
-                    state.suggestions = self.get_filter_suggestions();
-                }
-                match action {
-                    filter_editor::FilterEditorAction::Continue => {
-                        self.ui.overlay = Overlay::FilterEditor(state);
-                    }
-                    filter_editor::FilterEditorAction::Cancel => {
-                        self.action_show_filter_menu();
-                    }
-                    filter_editor::FilterEditorAction::AddCondition(cond) => {
-                        self.active_filter_mut().conditions.push(cond);
-                        self.ui.dirty.view_state = true;
-                        self.ui.pending_cmds.push(crate::cmd::Cmd::PersistViewState);
-                        self.action_show_filter_menu();
-                    }
-                }
                 EventResult::Consumed
             }
         }

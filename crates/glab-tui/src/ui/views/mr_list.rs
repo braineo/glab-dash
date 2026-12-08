@@ -1,13 +1,12 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
-use crate::ui::views::list_model::{self, FilterBarAction, ItemList, UserFilter};
+use crate::ui::views::list_model::{self, ItemList, UserFilter};
 use crate::ui::{components, styles};
 use glab_core::domain::{Item, MergeRequest};
 use glab_core::filter::matches_mr;
@@ -27,46 +26,7 @@ impl MrListState {
         action: Option<KeyAction>,
         fx: &mut Effects,
     ) -> EventResult {
-        if self.filter.bar_focused {
-            match self.filter.handle_bar_key(key) {
-                FilterBarAction::Deleted => {
-                    fx.dirty.view_state = true;
-                    fx.cmds.push(Cmd::PersistViewState);
-                }
-                FilterBarAction::Unfocused | FilterBarAction::Consumed => {}
-            }
-            return EventResult::Consumed;
-        }
-
-        if self.filter.is_searching() {
-            let is_exit = matches!(key.code, KeyCode::Enter | KeyCode::Esc);
-            if self.filter.handle_fuzzy_input(key) == Some(true) {
-                fx.dirty.view_state = true;
-            }
-            if is_exit {
-                fx.cmds.push(Cmd::PersistViewState);
-            }
-            fx.dirty.selection = true;
-            return EventResult::Consumed;
-        }
-
-        let Some(action) = action else {
-            return EventResult::Bubble;
-        };
-        if let Some(moved) = self.list.nav(action) {
-            if moved {
-                fx.dirty.selection = true;
-            } else {
-                *fx.needs_redraw = false;
-            }
-            return EventResult::Consumed;
-        }
-        if action == KeyAction::StartSearch {
-            self.filter.start_search();
-            fx.dirty.selection = true;
-            return EventResult::Consumed;
-        }
-        EventResult::Bubble
+        list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
     pub fn apply_filters(&mut self, mrs: &[MergeRequest], me: &str, label_orders: &LabelOrders) {
@@ -150,13 +110,7 @@ pub fn render(
             let author = item.author.as_ref().map_or("-", |a| a.username.as_str());
 
             let pipeline_status = item.pipeline_status().unwrap_or("-");
-            let pipeline_icon = match pipeline_status {
-                "success" | "passed" => styles::ICON_PIPELINE_OK,
-                "failed" => styles::ICON_PIPELINE_FAIL,
-                "running" => styles::ICON_PIPELINE_RUN,
-                "pending" => styles::ICON_PIPELINE_WAIT,
-                _ => " ",
-            };
+            let pipeline_icon = styles::pipeline_icon(pipeline_status);
 
             let title = if item.draft {
                 format!("{} {}", styles::ICON_DRAFT, item.title)
@@ -173,48 +127,36 @@ pub fn render(
 
             let diff_cell = match item.diff_stats() {
                 Some(d) => Cell::from(Line::from(vec![
-                    Span::styled(
-                        format!("+{}", d.additions),
-                        Style::default().fg(styles::green()),
-                    ),
+                    Span::styled(format!("+{}", d.additions), styles::fg(styles::green())),
                     Span::raw(" "),
-                    Span::styled(
-                        format!("-{}", d.deletions),
-                        Style::default().fg(styles::red()),
-                    ),
+                    Span::styled(format!("-{}", d.deletions), styles::fg(styles::red())),
                 ])),
                 None => Cell::from(""),
             };
 
             let approval_cell = match item.approved {
-                Some(true) => Cell::from(Span::styled(
-                    styles::ICON_CHECK,
-                    Style::default().fg(styles::green()),
-                )),
                 Some(false) => Cell::from(Span::styled(
                     styles::ICON_UNCHECK,
-                    Style::default().fg(styles::red()),
+                    styles::fg(styles::red()),
                 )),
-                None if !item.approved_by.is_empty() => Cell::from(Span::styled(
+                None if item.approved_by.is_empty() => Cell::from(""),
+                Some(true) | None => Cell::from(Span::styled(
                     styles::ICON_CHECK,
-                    Style::default().fg(styles::green()),
+                    styles::fg(styles::green()),
                 )),
-                None => Cell::from(""),
             };
 
             let threads_cell = match (item.unresolved_threads(), item.notes_count()) {
                 (u, n) if u > 0 && n > 0 => Cell::from(Line::from(vec![
-                    Span::styled(format!("{u}!"), Style::default().fg(styles::orange())),
-                    Span::styled(format!(" {n}"), Style::default().fg(styles::text_dim())),
+                    Span::styled(format!("{u}!"), styles::fg(styles::orange())),
+                    Span::styled(format!(" {n}"), styles::fg(styles::text_dim())),
                 ])),
-                (u, 0) if u > 0 => Cell::from(Span::styled(
-                    format!("{u}!"),
-                    Style::default().fg(styles::orange()),
-                )),
-                (_, n) if n > 0 => Cell::from(Span::styled(
-                    format!("{n}"),
-                    Style::default().fg(styles::text_dim()),
-                )),
+                (u, 0) if u > 0 => {
+                    Cell::from(Span::styled(format!("{u}!"), styles::fg(styles::orange())))
+                }
+                (_, n) if n > 0 => {
+                    Cell::from(Span::styled(format!("{n}"), styles::fg(styles::text_dim())))
+                }
                 _ => Cell::from(""),
             };
 
@@ -223,18 +165,12 @@ pub fn render(
             let row = Row::new([
                 Cell::from(Span::styled(
                     format!("!{}", item.iid),
-                    Style::default().fg(styles::text_dim()),
+                    styles::fg(styles::text_dim()),
                 )),
                 Cell::from(Span::styled(source_str, styles::source_external_style())),
                 Cell::from(title),
-                Cell::from(Span::styled(
-                    author.to_string(),
-                    Style::default().fg(styles::cyan()),
-                )),
-                Cell::from(Span::styled(
-                    reviewers,
-                    Style::default().fg(styles::magenta()),
-                )),
+                Cell::from(Span::styled(author.to_string(), styles::fg(styles::cyan()))),
+                Cell::from(Span::styled(reviewers, styles::fg(styles::magenta()))),
                 diff_cell,
                 Cell::from(Span::styled(
                     format!("{pipeline_icon} {pipeline_status}"),
@@ -242,7 +178,7 @@ pub fn render(
                 )),
                 approval_cell,
                 threads_cell,
-                Cell::from(Span::styled(age, Style::default().fg(styles::text_dim()))),
+                Cell::from(Span::styled(age, styles::fg(styles::text_dim()))),
             ]);
             let is_selected = selected_idx == Some(row_idx);
             if is_selected {
@@ -285,34 +221,17 @@ pub fn render(
     frame.render_stateful_widget(table, chunks[1], &mut table_state);
 
     if let Some(item) = state.list.selected_item(mrs) {
-        let mut spans: Vec<Span> = vec![Span::styled(" Labels: ", styles::help_desc_style())];
-        if item.labels.is_empty() {
-            spans.push(Span::styled("none", styles::help_desc_style()));
-        } else {
-            for (i, label) in item.labels.iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::raw(" "));
-                }
-                let color = label_colors.get(label.as_str()).map(String::as_str);
-                spans.extend(styles::label_spans(label, color));
-            }
-        }
+        let spans = list_model::label_preview(&item.labels, label_colors);
         let pipeline_status = item.pipeline_status().unwrap_or("none");
 
         let mut detail_spans = vec![
             Span::styled(" Branch: ", styles::help_desc_style()),
-            Span::styled(
-                &item.source_branch,
-                ratatui::style::Style::default().fg(styles::teal()),
-            ),
+            Span::styled(&item.source_branch, styles::fg(styles::teal())),
             Span::styled(
                 format!(" {} ", styles::ICON_ARROW),
                 styles::help_desc_style(),
             ),
-            Span::styled(
-                &item.target_branch,
-                ratatui::style::Style::default().fg(styles::teal()),
-            ),
+            Span::styled(&item.target_branch, styles::fg(styles::teal())),
             Span::styled("  Pipeline: ", styles::help_desc_style()),
             Span::styled(pipeline_status, styles::pipeline_style(pipeline_status)),
         ];
@@ -334,11 +253,11 @@ pub fn render(
             detail_spans.push(Span::styled("  Diff: ", styles::help_desc_style()));
             detail_spans.push(Span::styled(
                 format!("+{}", stats.additions),
-                ratatui::style::Style::default().fg(styles::green()),
+                styles::fg(styles::green()),
             ));
             detail_spans.push(Span::styled(
                 format!(" -{}", stats.deletions),
-                ratatui::style::Style::default().fg(styles::red()),
+                styles::fg(styles::red()),
             ));
             {
                 let f = stats.file_count;

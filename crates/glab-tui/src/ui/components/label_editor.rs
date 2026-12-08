@@ -1,17 +1,16 @@
+use super::{centered_rect, centered_rect_abs};
 use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use fuzzy_matcher::FuzzyMatcher;
-use fuzzy_matcher::skim::SkimMatcherV2;
 use glab_core::label;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::chord_popup;
-use crate::ui::{keys, styles};
+use super::picker::{self, PickerAction, PickerState};
+use crate::ui::styles;
 
 pub enum LabelEditorAction {
     Continue,
@@ -19,26 +18,17 @@ pub enum LabelEditorAction {
     Cancel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LabelEditorMode {
-    Chord,
-    Search,
-}
-
 pub struct LabelEditorState {
     all_labels: Vec<String>,
     selected: Vec<bool>,
-    pub mode: LabelEditorMode,
     /// Indices into `all_labels`.
     pinned: Vec<usize>,
     /// Parallel to `pinned`.
     chord_codes: Vec<String>,
     max_code_len: usize,
     chord_input: String,
-    search_query: String,
-    search_filtered: Vec<usize>,
-    search_cursor: usize,
-    matcher: SkimMatcherV2,
+    /// Open while the user is searching all labels rather than chording.
+    search: Option<PickerState>,
 }
 
 impl LabelEditorState {
@@ -69,31 +59,44 @@ impl LabelEditorState {
         Self {
             all_labels,
             selected,
-            mode: LabelEditorMode::Chord,
             pinned,
             chord_codes,
             max_code_len,
             chord_input: String::new(),
-            search_query: String::new(),
-            search_filtered: Vec::new(),
-            search_cursor: 0,
-            matcher: SkimMatcherV2::default(),
+            search: None,
         }
     }
 
     pub fn handle_key(&mut self, key: &KeyEvent) -> LabelEditorAction {
-        match self.mode {
-            LabelEditorMode::Chord => self.handle_chord_key(key),
-            LabelEditorMode::Search => self.handle_search_key(key),
+        let Some(mut search) = self.search.take() else {
+            return self.handle_chord_key(key);
+        };
+        match search.handle_key(key) {
+            PickerAction::Continue => self.search = Some(search),
+            PickerAction::Cancel => {}
+            PickerAction::Picked(picked) => {
+                if let Some(idx) = self
+                    .all_labels
+                    .iter()
+                    .position(|l| Some(l) == picked.first())
+                {
+                    self.toggle_label(idx);
+                    self.rebuild_pinned();
+                }
+            }
         }
+        self.chord_input.clear();
+        LabelEditorAction::Continue
     }
 
     fn handle_chord_key(&mut self, key: &KeyEvent) -> LabelEditorAction {
         match key.code {
             KeyCode::Char('/') => {
-                self.mode = LabelEditorMode::Search;
-                self.search_query.clear();
-                self.refilter_search();
+                self.search = Some(PickerState::new(
+                    "Labels (search)",
+                    self.all_labels.clone(),
+                    false,
+                ));
                 LabelEditorAction::Continue
             }
             KeyCode::Char(c) if c.is_ascii_alphabetic() => {
@@ -122,49 +125,6 @@ impl LabelEditorState {
                 LabelEditorAction::Confirmed(labels)
             }
             KeyCode::Esc => LabelEditorAction::Cancel,
-            _ => LabelEditorAction::Continue,
-        }
-    }
-
-    fn handle_search_key(&mut self, key: &KeyEvent) -> LabelEditorAction {
-        if keys::is_nav_up(key) {
-            if self.search_cursor > 0 {
-                self.search_cursor -= 1;
-            }
-            return LabelEditorAction::Continue;
-        }
-        if keys::is_nav_down(key) {
-            if self.search_cursor + 1 < self.search_filtered.len() {
-                self.search_cursor += 1;
-            }
-            return LabelEditorAction::Continue;
-        }
-        match key.code {
-            KeyCode::Esc => {
-                self.mode = LabelEditorMode::Chord;
-                self.chord_input.clear();
-                LabelEditorAction::Continue
-            }
-            KeyCode::Enter => {
-                let maybe_idx = self.search_filtered.get(self.search_cursor).copied();
-                if let Some(idx) = maybe_idx {
-                    self.toggle_label(idx);
-                    self.rebuild_pinned();
-                }
-                self.mode = LabelEditorMode::Chord;
-                self.chord_input.clear();
-                LabelEditorAction::Continue
-            }
-            KeyCode::Backspace => {
-                self.search_query.pop();
-                self.refilter_search();
-                LabelEditorAction::Continue
-            }
-            KeyCode::Char(c) => {
-                self.search_query.push(c);
-                self.refilter_search();
-                LabelEditorAction::Continue
-            }
             _ => LabelEditorAction::Continue,
         }
     }
@@ -199,26 +159,6 @@ impl LabelEditorState {
             .filter(|(i, _)| self.selected[*i])
             .map(|(_, s)| s.clone())
             .collect()
-    }
-
-    fn refilter_search(&mut self) {
-        if self.search_query.is_empty() {
-            self.search_filtered = (0..self.all_labels.len()).collect();
-        } else {
-            let mut scored: Vec<(usize, i64)> = self
-                .all_labels
-                .iter()
-                .enumerate()
-                .filter_map(|(i, item)| {
-                    self.matcher
-                        .fuzzy_match(item, &self.search_query)
-                        .map(|score| (i, score))
-                })
-                .collect();
-            scored.sort_by_key(|item| std::cmp::Reverse(item.1));
-            self.search_filtered = scored.into_iter().map(|(i, _)| i).collect();
-        }
-        self.search_cursor = 0;
     }
 }
 
@@ -274,12 +214,12 @@ fn scope_key(label: &str) -> &str {
 pub fn render(
     frame: &mut Frame,
     area: Rect,
-    state: &LabelEditorState,
-    label_colors: &styles::LabelColors,
+    state: &mut LabelEditorState,
+    ctx: &crate::ui::RenderCtx<'_>,
 ) {
-    match state.mode {
-        LabelEditorMode::Chord => render_chord_mode(frame, area, state, label_colors),
-        LabelEditorMode::Search => render_search_mode(frame, area, state, label_colors),
+    match &mut state.search {
+        Some(search) => picker::render(frame, area, search, ctx),
+        None => render_chord_mode(frame, area, state, ctx.label_colors),
     }
 }
 
@@ -312,7 +252,7 @@ fn render_chord_mode(
     let max_label_display: usize = state
         .pinned
         .iter()
-        .map(|&i| label_display_width(&state.all_labels[i]))
+        .map(|&i| styles::label_chip_width(&state.all_labels[i]))
         .max()
         .unwrap_or(8);
     let item_width = 2 + 1 + state.max_code_len + 1 + max_label_display + 2;
@@ -355,7 +295,7 @@ fn render_chord_mode(
                         if is_active {
                             styles::source_tracking_style()
                         } else {
-                            Style::default().fg(styles::chord_dim())
+                            styles::fg(styles::chord_dim())
                         },
                     )
                 } else {
@@ -364,7 +304,7 @@ fn render_chord_mode(
                         if is_active {
                             styles::overlay_desc_style()
                         } else {
-                            Style::default().fg(styles::chord_dim())
+                            styles::fg(styles::chord_dim())
                         },
                     )
                 };
@@ -382,15 +322,12 @@ fn render_chord_mode(
                 if is_active {
                     let color = label_colors.get(label).map(String::as_str);
                     spans.extend(styles::label_spans(label, color));
-                    let chip_w = label_display_width(label);
+                    let chip_w = styles::label_chip_width(label);
                     let pad = max_label_display.saturating_sub(chip_w) + 1;
                     spans.push(Span::raw(" ".repeat(pad)));
                 } else {
                     let padded = format!("{label:<w$}", w = max_label_display + 2);
-                    spans.push(Span::styled(
-                        padded,
-                        Style::default().fg(styles::chord_dim()),
-                    ));
+                    spans.push(Span::styled(padded, styles::fg(styles::chord_dim())));
                 }
             }
         }
@@ -407,129 +344,15 @@ fn render_chord_mode(
             Span::styled(" cancel", styles::overlay_desc_style()),
         ]
     } else {
-        let remaining_dots = state.max_code_len.saturating_sub(typed_len);
-        vec![
-            Span::styled(
-                state.chord_input.clone(),
-                Style::default()
-                    .fg(styles::magenta())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "\u{00B7}".repeat(remaining_dots),
-                Style::default()
-                    .fg(styles::yellow())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::styled("Bksp", styles::overlay_key_style()),
-            Span::styled(" undo  ", styles::overlay_desc_style()),
-            Span::styled("Esc", styles::overlay_key_style()),
-            Span::styled(" cancel", styles::overlay_desc_style()),
-        ]
+        super::chord_popup::typed_hint(
+            &state.chord_input,
+            state.max_code_len.saturating_sub(typed_len),
+        )
     };
     lines.push(Line::from(vec![])); // spacer
     lines.push(Line::from(hint_spans));
 
     frame.render_widget(Paragraph::new(lines), inner);
-}
-
-fn render_search_mode(
-    frame: &mut Frame,
-    area: Rect,
-    state: &LabelEditorState,
-    label_colors: &styles::LabelColors,
-) {
-    let popup = centered_rect(50, 60, area);
-    frame.render_widget(Clear, popup);
-
-    let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(popup);
-
-    let search_block = styles::overlay_block("Labels (search)");
-    let search_text = if state.search_query.is_empty() {
-        Span::styled(
-            "Type to filter...",
-            styles::overlay_desc_style().add_modifier(Modifier::ITALIC),
-        )
-    } else {
-        Span::styled(&state.search_query, styles::overlay_text_style())
-    };
-    let search = Paragraph::new(Line::from(search_text)).block(search_block);
-    frame.render_widget(search, chunks[0]);
-
-    let visible_height = usize::from(chunks[1].height).saturating_sub(3); // borders + hint
-    let scroll_offset = state
-        .search_cursor
-        .saturating_sub(visible_height.saturating_sub(1));
-
-    let mut lines = Vec::new();
-    for (vi, &idx) in state.search_filtered.iter().enumerate().skip(scroll_offset) {
-        if lines.len() >= visible_height {
-            break;
-        }
-        let is_focused = vi == state.search_cursor;
-        let label = &state.all_labels[idx];
-
-        let mut spans = Vec::new();
-
-        if is_focused {
-            spans.push(Span::styled(
-                "\u{25B8} ",
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(Modifier::BOLD),
-            ));
-        } else {
-            spans.push(Span::raw("  "));
-        }
-
-        let color = label_colors.get(label).map(String::as_str);
-        spans.extend(styles::label_spans(label, color));
-
-        lines.push(Line::from(spans));
-    }
-
-    lines.push(Line::from(vec![])); // spacer
-    lines.push(Line::from(vec![
-        Span::styled("Enter", styles::overlay_key_style()),
-        Span::styled(" select  ", styles::overlay_desc_style()),
-        Span::styled("Esc", styles::overlay_key_style()),
-        Span::styled(" back", styles::overlay_desc_style()),
-    ]));
-
-    let list_block = styles::overlay_block("");
-    let list_inner = list_block.inner(chunks[1]);
-    frame.render_widget(list_block, chunks[1]);
-    frame.render_widget(Paragraph::new(lines), list_inner);
-}
-
-/// Arrows included.
-fn label_display_width(label: &str) -> usize {
-    let segments: Vec<&str> = label::segments(label).collect();
-    let text_w: usize = segments.iter().map(|s| s.len()).sum();
-    text_w + segments.len() // each segment gets a trailing arrow
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(r);
-
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(popup_layout[1])[1]
-}
-
-fn centered_rect_abs(width: u16, height: u16, r: Rect) -> Rect {
-    let x = r.x + r.width.saturating_sub(width) / 2;
-    let y = r.y + r.height.saturating_sub(height) / 2;
-    Rect::new(x, y, width.min(r.width), height.min(r.height))
 }
 
 #[cfg(test)]
@@ -554,7 +377,6 @@ mod tests {
     #[test]
     fn chord_toggle_and_confirm() {
         let mut state = make_state(&["A", "B", "C"], &["A", "B"]);
-        assert_eq!(state.mode, LabelEditorMode::Chord);
         assert!(state.selected[0], "A starts selected");
         assert!(state.selected[1], "B starts selected");
 
@@ -613,11 +435,8 @@ mod tests {
         let mut state = make_state(&["Alpha", "Beta", "Gamma"], &[]);
 
         state.handle_key(&key(KeyCode::Char('/')));
-        assert_eq!(state.mode, LabelEditorMode::Search);
-
         state.handle_key(&key(KeyCode::Char(' ')));
-        assert_eq!(state.mode, LabelEditorMode::Search);
-        assert_eq!(state.search_query, " ");
+        assert_eq!(state.search.unwrap().query, " ");
     }
 
     #[test]
@@ -625,13 +444,11 @@ mod tests {
         let mut state = make_state(&["Alpha", "Beta", "Gamma"], &[]);
 
         state.handle_key(&key(KeyCode::Char('/')));
-        assert_eq!(state.mode, LabelEditorMode::Search);
-        assert_eq!(state.search_filtered.len(), 3);
-
-        let first_idx = state.search_filtered[0];
+        assert!(state.search.is_some());
+        let first_idx = 0;
         let action = state.handle_key(&key(KeyCode::Enter));
         assert!(matches!(action, LabelEditorAction::Continue));
-        assert_eq!(state.mode, LabelEditorMode::Chord);
+        assert!(state.search.is_none());
         assert!(state.selected[first_idx], "Label should be selected");
         assert!(state.pinned.contains(&first_idx), "Label should be pinned");
 
@@ -651,13 +468,13 @@ mod tests {
 
         state.handle_key(&key(KeyCode::Char('/')));
         state.handle_key(&key(KeyCode::Enter)); // selects Alpha, back to chord
-        assert_eq!(state.mode, LabelEditorMode::Chord);
+        assert!(state.search.is_none());
 
         state.handle_key(&key(KeyCode::Char('/')));
-        assert_eq!(state.mode, LabelEditorMode::Search);
+        assert!(state.search.is_some());
         state.handle_key(&key(KeyCode::Down));
         state.handle_key(&key(KeyCode::Enter)); // selects Beta, back to chord
-        assert_eq!(state.mode, LabelEditorMode::Chord);
+        assert!(state.search.is_none());
 
         let action = state.handle_key(&key(KeyCode::Enter));
         match action {

@@ -1,5 +1,3 @@
-use fuzzy_matcher::FuzzyMatcher;
-use fuzzy_matcher::skim::SkimMatcherV2;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -34,7 +32,6 @@ pub struct AutocompleteState {
     pub items: Vec<CompletionItem>,
     pub filtered: Vec<usize>,
     pub selected: usize,
-    matcher: SkimMatcherV2,
 }
 
 impl AutocompleteState {
@@ -107,22 +104,10 @@ impl AutocompleteState {
     }
 
     fn refilter(&mut self) {
-        if self.query.is_empty() {
-            self.filtered = (0..self.items.len()).collect();
-        } else {
-            let mut scored: Vec<(usize, i64)> = self
-                .items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, item)| {
-                    self.matcher
-                        .fuzzy_match(&item.label, &self.query)
-                        .map(|s| (i, s))
-                })
-                .collect();
-            scored.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
-            self.filtered = scored.into_iter().map(|(i, _)| i).collect();
-        }
+        self.filtered = super::fuzzy_rank(
+            self.items.iter().map(|item| item.label.as_str()),
+            &self.query,
+        );
         self.filtered.truncate(MAX_VISIBLE * 3);
         self.selected = 0;
     }
@@ -184,18 +169,14 @@ pub fn render(frame: &mut Frame, input_area: Rect, state: &AutocompleteState) {
             let item = &state.items[idx];
             let is_selected = vi == state.selected;
             let style = if is_selected {
-                ratatui::style::Style::default()
-                    .fg(styles::text_bright())
+                styles::fg(styles::text_bright())
                     .bg(styles::highlight())
                     .add_modifier(Modifier::BOLD)
             } else {
-                ratatui::style::Style::default().fg(styles::overlay_text())
+                styles::fg(styles::overlay_text())
             };
             let line = Line::from(vec![
-                Span::styled(
-                    prefix,
-                    ratatui::style::Style::default().fg(styles::overlay_text_dim()),
-                ),
+                Span::styled(prefix, styles::fg(styles::overlay_text_dim())),
                 Span::styled(&item.label, style),
             ]);
             ListItem::new(line)
@@ -204,7 +185,7 @@ pub fn render(frame: &mut Frame, input_area: Rect, state: &AutocompleteState) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(ratatui::style::Style::default().fg(styles::border()))
+        .border_style(styles::fg(styles::border()))
         .style(ratatui::style::Style::default().bg(styles::overlay()));
 
     let mut list_state = ListState::default();

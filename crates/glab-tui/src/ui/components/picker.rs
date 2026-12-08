@@ -1,6 +1,5 @@
+use super::centered_rect;
 use crossterm::event::{KeyCode, KeyEvent};
-use fuzzy_matcher::FuzzyMatcher;
-use fuzzy_matcher::skim::SkimMatcherV2;
 use glab_core::label;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -19,13 +18,13 @@ pub struct PickerState {
     pub list_state: ListState,
     pub multi_select: bool,
     pub selected: Vec<bool>,
-    matcher: SkimMatcherV2,
     /// Must be idempotent and cheap: it runs on every keystroke.
     preview: Option<fn(&str) -> bool>,
     /// Handed to `preview` if the picker is cancelled.
     preview_restore: String,
     /// Accepts the typed query as a pick of its own.
     free_input: Option<fn(&str) -> bool>,
+    free_placeholder: &'static str,
 }
 
 impl PickerState {
@@ -40,10 +39,10 @@ impl PickerState {
             list_state: ListState::default(),
             multi_select,
             selected,
-            matcher: SkimMatcherV2::default(),
             preview: None,
             preview_restore: String::new(),
             free_input: None,
+            free_placeholder: "Type to filter...",
             items,
         };
         if !state.filtered.is_empty() {
@@ -72,8 +71,9 @@ impl PickerState {
 
     /// Single-select only.
     #[must_use]
-    pub fn with_free_input(mut self, accept: fn(&str) -> bool) -> Self {
+    pub fn with_free_input(mut self, accept: fn(&str) -> bool, placeholder: &'static str) -> Self {
         self.free_input = Some(accept);
+        self.free_placeholder = placeholder;
         self
     }
 
@@ -141,22 +141,7 @@ impl PickerState {
     }
 
     fn refilter(&mut self) {
-        if self.query.is_empty() {
-            self.filtered = (0..self.items.len()).collect();
-        } else {
-            let mut scored: Vec<(usize, i64)> = self
-                .items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, item)| {
-                    self.matcher
-                        .fuzzy_match(item, &self.query)
-                        .map(|score| (i, score))
-                })
-                .collect();
-            scored.sort_by_key(|item| std::cmp::Reverse(item.1));
-            self.filtered = scored.into_iter().map(|(i, _)| i).collect();
-        }
+        self.filtered = super::fuzzy_rank(self.items.iter().map(String::as_str), &self.query);
         if self.filtered.is_empty() && self.free_row().is_none() {
             self.list_state.select(None);
         } else {
@@ -229,13 +214,8 @@ pub fn render(
 
     let search_block = styles::overlay_block(&state.title);
     let search_text = if state.query.is_empty() {
-        let placeholder = if state.free_input.is_some() {
-            "Type to filter, or paste a URL or reference..."
-        } else {
-            "Type to filter..."
-        };
         Span::styled(
-            placeholder,
+            state.free_placeholder,
             styles::overlay_desc_style().add_modifier(Modifier::ITALIC),
         )
     } else {
@@ -262,9 +242,8 @@ pub fn render(
                 };
                 spans.push(Span::styled(format!("{icon} "), style));
             }
-            if state.title == "Labels" {
-                let color = label_colors.get(&state.items[idx]).map(String::as_str);
-                spans.extend(styles::label_spans(&state.items[idx], color));
+            if let Some(color) = label_colors.get(&state.items[idx]) {
+                spans.extend(styles::label_spans(&state.items[idx], Some(color)));
             } else if state.title == "Set Status" {
                 let name = &state.items[idx];
                 let icon = styles::status_icon(name);
@@ -302,22 +281,6 @@ pub fn render(
         .highlight_symbol(styles::ICON_SELECTOR);
 
     frame.render_stateful_widget(list, chunks[1], &mut state.list_state);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(r);
-
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(popup_layout[1])[1]
 }
 
 #[cfg(test)]
@@ -388,7 +351,7 @@ mod tests {
     fn typed_input_the_check_accepts_is_a_pick_above_the_matches() {
         let items = vec!["g/p!1  first".into(), "g/p!2  second".into()];
         let mut state =
-            PickerState::new("Pick", items, false).with_free_input(|q| q.starts_with("g/p!"));
+            PickerState::new("Pick", items, false).with_free_input(|q| q.starts_with("g/p!"), "");
         for c in "g/p!".chars() {
             state.handle_key(&key(KeyCode::Char(c)));
         }
@@ -406,7 +369,7 @@ mod tests {
             _ => panic!("Enter on the top row picks the query"),
         }
 
-        let mut state = PickerState::new("Pick", Vec::new(), false).with_free_input(|_| false);
+        let mut state = PickerState::new("Pick", Vec::new(), false).with_free_input(|_| false, "");
         state.handle_key(&key(KeyCode::Char('x')));
         assert_eq!(state.free_row(), None);
         assert!(

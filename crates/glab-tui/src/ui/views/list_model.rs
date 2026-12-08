@@ -3,12 +3,15 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, TableState};
 
+use crate::cmd::{Cmd, Effects, EventResult};
 use crate::keybindings::KeyAction;
 use crate::ui::keys;
 use crate::ui::styles;
+use glab_core::domain::Issue;
 use glab_core::domain::Item;
 use glab_core::filter::FilterCondition;
 use glab_core::sort::SortSpec;
+use glab_core::sort::{self, label_order::LabelOrders};
 
 use crate::binding_group;
 
@@ -36,6 +39,147 @@ binding_group! {
         ('S') => SortByField | "S" "Sort by field",
         (key Tab) => FocusFilterBar | "Tab" "Focus filter bar",
     }
+}
+
+/// True when the filter bar or the fuzzy search took the key.
+pub fn handle_filter_key(filter: &mut UserFilter, key: &KeyEvent, fx: &mut Effects) -> bool {
+    if filter.bar_focused {
+        if matches!(filter.handle_bar_key(key), FilterBarAction::Deleted) {
+            fx.dirty.view_state = true;
+            fx.cmds.push(Cmd::PersistViewState);
+        }
+        return true;
+    }
+    if !filter.is_searching() {
+        return false;
+    }
+    let is_exit = matches!(key.code, KeyCode::Enter | KeyCode::Esc);
+    if filter.handle_fuzzy_input(key) == Some(true) {
+        fx.dirty.view_state = true;
+    }
+    if is_exit {
+        fx.cmds.push(Cmd::PersistViewState);
+    }
+    fx.dirty.selection = true;
+    true
+}
+
+pub fn handle_nav<T>(list: &mut ItemList<T>, action: KeyAction, fx: &mut Effects) -> EventResult {
+    match list.nav(action) {
+        Some(true) => fx.dirty.selection = true,
+        Some(false) => *fx.needs_redraw = false,
+        None => return EventResult::Bubble,
+    }
+    EventResult::Consumed
+}
+
+/// Focused children first — filter bar, fuzzy search, list navigation.
+/// Everything else bubbles.
+pub fn handle_key<T>(
+    list: &mut ItemList<T>,
+    filter: &mut UserFilter,
+    key: &KeyEvent,
+    action: Option<KeyAction>,
+    fx: &mut Effects,
+) -> EventResult {
+    if handle_filter_key(filter, key, fx) {
+        return EventResult::Consumed;
+    }
+    let Some(action) = action else {
+        return EventResult::Bubble;
+    };
+    if handle_nav(list, action, fx).handled() {
+        return EventResult::Consumed;
+    }
+    if action == KeyAction::StartSearch {
+        filter.start_search();
+        fx.dirty.selection = true;
+        return EventResult::Consumed;
+    }
+    EventResult::Bubble
+}
+
+/// A board or planning column's frame; `title` is restyled by focus.
+pub fn column_block(title: Line<'_>, focused: bool) -> Block<'_> {
+    let (border_type, border, text) = if focused {
+        (
+            BorderType::Thick,
+            styles::bold(styles::blue()),
+            styles::bold(styles::text_bright()),
+        )
+    } else {
+        (
+            BorderType::Rounded,
+            styles::fg(styles::text_dim()),
+            styles::fg(styles::text()),
+        )
+    };
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(border_type)
+        .border_style(border)
+        .title(title.style(text))
+}
+
+/// `None` while the filter has no fuzzy query to show.
+pub fn search_title(header: &str, filter: &UserFilter) -> Option<Line<'static>> {
+    if !filter.is_searching() && !filter.has_query() {
+        return None;
+    }
+    let mut spans = vec![
+        Span::styled(format!(" {header} /"), styles::bold(styles::cyan())),
+        Span::styled(
+            filter.fuzzy_query.clone(),
+            styles::bold(styles::text_bright()),
+        ),
+    ];
+    if filter.is_searching() {
+        spans.push(Span::styled("\u{258e}", styles::fg(styles::cyan())));
+    }
+    Some(Line::from(spans))
+}
+
+/// Applies `filter`'s fuzzy query and sort to each freshly partitioned list.
+pub fn settle_issues(
+    list: &mut ItemList<Issue>,
+    issues: &[Issue],
+    filter: &UserFilter,
+    label_orders: &LabelOrders,
+    anchor: Option<&str>,
+) {
+    list.indices
+        .retain(|&i| filter.fuzzy_matches(&issue_haystack(&issues[i])));
+    sort::sort_issues(&mut list.indices, issues, &filter.sort_specs, label_orders);
+    list.restore(issues, anchor);
+}
+
+/// What a fuzzy query is matched against.
+pub fn issue_haystack(item: &glab_core::domain::Issue) -> String {
+    let assignees = item.assignees.iter().map(|a| a.username.as_str());
+    let labels = item.labels.iter().map(String::as_str);
+    std::iter::once(item.title.as_str())
+        .chain(assignees)
+        .chain(labels)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub fn label_preview<'a>(labels: &'a [String], colors: &styles::LabelColors) -> Vec<Span<'a>> {
+    let mut spans = vec![Span::styled(" Labels: ", styles::help_desc_style())];
+    if labels.is_empty() {
+        spans.push(Span::styled("none", styles::help_desc_style()));
+    }
+    for (i, label) in labels.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.extend(styles::label_spans(
+            label,
+            colors.get(label).map(String::as_str),
+        ));
+    }
+    spans
 }
 
 pub struct ItemList<T> {
@@ -263,59 +407,35 @@ impl UserFilter {
 pub fn search_block<'a>(label: &'a str, filter: &'a UserFilter) -> Block<'a> {
     if filter.fuzzy_active {
         let title_line = Line::from(vec![
-            Span::styled(
-                format!(" {label} /"),
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            ),
+            Span::styled(format!(" {label} /"), styles::bold(styles::cyan())),
             Span::styled(
                 filter.fuzzy_query.as_str(),
-                Style::default()
-                    .fg(styles::text_bright())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
+                styles::bold(styles::text_bright()),
             ),
-            Span::styled("\u{258e}", Style::default().fg(styles::cyan())),
-            Span::styled(
-                " Enter",
-                Style::default()
-                    .fg(styles::yellow())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            ),
-            Span::styled(":accept ", Style::default().fg(styles::text_dim())),
-            Span::styled(
-                "Esc",
-                Style::default()
-                    .fg(styles::yellow())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            ),
-            Span::styled(":cancel ", Style::default().fg(styles::text_dim())),
+            Span::styled("\u{258e}", styles::fg(styles::cyan())),
+            Span::styled(" Enter", styles::bold(styles::yellow())),
+            Span::styled(":accept ", styles::fg(styles::text_dim())),
+            Span::styled("Esc", styles::bold(styles::yellow())),
+            Span::styled(":cancel ", styles::fg(styles::text_dim())),
         ]);
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(styles::cyan()))
+            .border_style(styles::fg(styles::cyan()))
             .title(title_line)
     } else if filter.has_query() {
         let title_line = Line::from(vec![
-            Span::styled(
-                format!(" {label} /"),
-                Style::default()
-                    .fg(styles::cyan())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            ),
+            Span::styled(format!(" {label} /"), styles::bold(styles::cyan())),
             Span::styled(
                 filter.fuzzy_query.as_str(),
-                Style::default()
-                    .fg(styles::text_bright())
-                    .add_modifier(ratatui::style::Modifier::BOLD),
+                styles::bold(styles::text_bright()),
             ),
             Span::styled(" ", Style::default()),
         ]);
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(styles::border()))
+            .border_style(styles::fg(styles::border()))
             .title(title_line)
     } else {
         styles::block(label)

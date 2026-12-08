@@ -1,18 +1,12 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::Overlay;
 use crate::binding_group;
-use crate::cmd::{Effects, EventResult};
-use crate::keybindings::KeyAction;
-use crate::ui::components::conversation::{self, Conversation};
-use crate::ui::components::detail_body::DetailBody;
-use crate::ui::components::related;
 use crate::ui::styles;
-use crate::ui::views::DetailCtx;
+use crate::ui::views::DetailState;
 use glab_core::domain::{MergeRequest, RelatedItem};
 
 binding_group! {
@@ -24,46 +18,7 @@ binding_group! {
     }
 }
 
-#[derive(Default)]
-pub struct MrDetailState {
-    pub mr: Option<MergeRequest>,
-    pub body: DetailBody,
-    pub conversation: Conversation,
-}
-
-impl MrDetailState {
-    pub fn handle_key(
-        &mut self,
-        action: Option<KeyAction>,
-        cx: &DetailCtx<'_>,
-        overlay: &mut Overlay,
-        fx: &mut Effects<'_>,
-    ) -> EventResult {
-        let Some(action) = action else {
-            return EventResult::Bubble;
-        };
-        if self.body.handle_key(action) {
-            return EventResult::Consumed;
-        }
-        if related::handle_key(action, cx, &self.body, overlay, fx).handled() {
-            return EventResult::Consumed;
-        }
-        self.conversation
-            .handle_key(action, &mut self.body, overlay)
-    }
-
-    pub fn reset(&mut self) {
-        self.mr = None;
-        self.body = DetailBody::default();
-        self.conversation.reset();
-    }
-
-    pub fn open(&mut self, mr: MergeRequest) {
-        self.reset();
-        self.mr = Some(mr);
-        self.conversation.loading = true;
-    }
-}
+pub type MrDetailState = DetailState<MergeRequest>;
 
 pub fn render(
     frame: &mut Frame,
@@ -75,14 +30,7 @@ pub fn render(
 ) {
     let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(area);
     render_header(frame, chunks[0], item, ctx);
-
-    let width = usize::from(chunks[1].width);
-    state.body.begin();
-    state.body.description(item.description.as_deref(), width);
-    related::push(&mut state.body, related, width);
-    conversation::push(&mut state.body, &state.conversation, width);
-    state.body.render(frame, chunks[1]);
-    conversation::render_sticky_head(frame, chunks[1], &state.conversation, &state.body);
+    state.render_body(frame, chunks[1], item.description.as_deref(), related);
 }
 
 fn render_header(
@@ -92,25 +40,12 @@ fn render_header(
     ctx: &crate::ui::RenderCtx<'_>,
 ) {
     let pipeline = item.pipeline_status().unwrap_or("none");
-    let pipeline_icon = match pipeline {
-        "success" | "passed" => styles::ICON_PIPELINE_OK,
-        "failed" => styles::ICON_PIPELINE_FAIL,
-        "running" => styles::ICON_PIPELINE_RUN,
-        "pending" => styles::ICON_PIPELINE_WAIT,
-        _ => " ",
-    };
-    let state_icon = match item.state.as_str() {
-        "opened" => styles::ICON_OPEN,
-        "closed" => styles::ICON_CLOSED,
-        "merged" => styles::ICON_MERGED,
-        _ => " ",
-    };
+    let pipeline_icon = styles::pipeline_icon(pipeline);
+    let state_icon = styles::state_icon(&item.state);
 
     let mut title = vec![Span::styled(
         format!(" !{}  ", item.iid),
-        Style::default()
-            .fg(styles::text_dim())
-            .add_modifier(Modifier::BOLD),
+        styles::bold(styles::text_dim()),
     )];
     if item.draft {
         title.push(Span::styled(
@@ -123,9 +58,7 @@ fn render_header(
         if item.draft {
             styles::draft_style()
         } else {
-            Style::default()
-                .fg(styles::text_bright())
-                .add_modifier(Modifier::BOLD)
+            styles::bold(styles::text_bright())
         },
     ));
 
@@ -141,18 +74,12 @@ fn render_header(
             styles::pipeline_style(pipeline),
         ),
         styles::chip_sep(),
-        Span::styled(
-            item.source_branch.clone(),
-            Style::default().fg(styles::teal()),
-        ),
+        Span::styled(item.source_branch.clone(), styles::fg(styles::teal())),
         Span::styled(
             format!(" {} ", styles::ICON_ARROW),
             styles::help_desc_style(),
         ),
-        Span::styled(
-            item.target_branch.clone(),
-            Style::default().fg(styles::teal()),
-        ),
+        Span::styled(item.target_branch.clone(), styles::fg(styles::teal())),
     ];
     let approved: Vec<&str> = item
         .approved_by
@@ -176,7 +103,7 @@ fn render_header(
         if !assignees.is_empty() {
             people.push(Span::styled(
                 format!("@{}", assignees.join(" @")),
-                Style::default().fg(styles::text_bright()),
+                styles::fg(styles::text_bright()),
             ));
         }
         if !reviewers.is_empty() {
@@ -186,7 +113,7 @@ fn render_header(
             people.push(Span::styled("review ", styles::help_desc_style()));
             people.push(Span::styled(
                 format!("@{}", reviewers.join(" @")),
-                Style::default().fg(styles::text_bright()),
+                styles::fg(styles::text_bright()),
             ));
         }
     }

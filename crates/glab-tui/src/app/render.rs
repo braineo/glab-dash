@@ -1,14 +1,13 @@
+use crate::ui::components::centered_rect;
 use glab_core::domain::Item;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout};
 use ratatui::prelude::Widget;
 
 use crate::keybindings;
 use crate::ui::components::input::CommentTarget;
 use crate::ui::components::{chord_popup, confirm_dialog, error_popup, help, label_editor, picker};
-use crate::ui::views::{
-    dashboard, filter_editor, issue_detail, issue_list, mr_detail, mr_list, planning,
-};
+use crate::ui::views::{dashboard, issue_detail, issue_list, mr_detail, mr_list, planning};
 
 use super::{App, Overlay, View};
 
@@ -122,11 +121,7 @@ impl App {
             }
         }
 
-        let team_name = self
-            .ui
-            .active_team
-            .and_then(|idx| self.ctx.config.teams.get(idx))
-            .map_or("all", |t| t.name.as_str());
+        let team_name = self.active_team().map_or("all", |t| t.name.as_str());
         let view_name = match self.ui.view {
             View::Dashboard => "Dashboard",
             View::IssueList => "Issues",
@@ -166,7 +161,6 @@ impl App {
                 team_name,
                 item_count,
                 loading: self.ui.loading,
-                loading_msg: self.ui.loading_msg,
                 error: self.ui.error.as_deref(),
                 last_fetched_at: self.ui.last_fetched_at,
                 last_fetch_ms: self.ui.last_fetch_ms,
@@ -180,9 +174,6 @@ impl App {
             Overlay::None => {}
             Overlay::Help => {
                 help::render(frame, area, &chain);
-            }
-            Overlay::FilterEditor(state) => {
-                filter_editor::render(frame, area, state, &ctx);
             }
             Overlay::Confirm { title, message, .. } => {
                 confirm_dialog::render(frame, area, title, message);
@@ -209,27 +200,11 @@ impl App {
                 chord_popup::render(frame, area, state);
             }
             Overlay::LabelEditor { state } => {
-                label_editor::render(frame, area, state, &self.data.label_color_map);
+                label_editor::render(frame, area, state, &ctx);
             }
             Overlay::Error(msg) => {
                 error_popup::render(frame, area, msg);
             }
         }
     }
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(r);
-
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(popup_layout[1])[1]
 }
