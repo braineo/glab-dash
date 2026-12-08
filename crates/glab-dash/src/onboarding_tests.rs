@@ -31,7 +31,7 @@ fn test_generate_toml_roundtrip() {
         sort_presets: Vec::new(),
         label_sort_orders: LabelOrders::default(),
         kanban_columns: Vec::new(),
-        hide_comment: None,
+        hide_comment: Some(glab_core::comment_filter::DEFAULT.to_string()),
     };
 
     let toml_str = generate_toml(&config);
@@ -53,33 +53,8 @@ fn test_generate_toml_roundtrip() {
     assert_eq!(parsed.teams[1].members, vec!["charlie"]);
     assert_eq!(parsed.filters.len(), 1);
     assert_eq!(parsed.filters[0].name, "My issues");
-}
-
-#[test]
-fn test_generate_toml_contains_all_fields() {
-    let config = Config {
-        gitlab_url: "https://gitlab.com".to_string(),
-        token: "glpat-abc".to_string(),
-        me: "user".to_string(),
-        refresh_interval_secs: 120,
-        teams: vec![Team {
-            name: "team".to_string(),
-            members: vec!["user".to_string()],
-            tracking_projects: vec!["a/b".to_string()],
-        }],
-        filters: vec![],
-        sort_presets: Vec::new(),
-        label_sort_orders: LabelOrders::default(),
-        kanban_columns: Vec::new(),
-        hide_comment: None,
-    };
-
-    let toml_str = generate_toml(&config);
-    assert!(toml_str.contains("gitlab_url"));
-    assert!(toml_str.contains("token"));
-    assert!(toml_str.contains("me"));
-    assert!(toml_str.contains("tracking_projects"));
-    assert!(toml_str.contains("refresh_interval_secs = 120"));
+    glab_core::comment_filter::CommentFilter::new(parsed.hide_comment.as_deref().unwrap())
+        .expect("the generated rule must compile");
 }
 
 #[test]
@@ -105,27 +80,4 @@ fn test_default_filter_presets() {
             .iter()
             .any(|c| c.field == Field::ApprovedBy && c.op == Op::NotContains && c.value == "$me")
     );
-}
-
-#[test]
-fn test_generate_toml_keeps_the_comment_rule() {
-    let config = Config {
-        gitlab_url: "https://gitlab.com".to_string(),
-        token: "glpat-abc".to_string(),
-        me: "user".to_string(),
-        refresh_interval_secs: 60,
-        teams: vec![Team {
-            name: "team".to_string(),
-            members: vec!["user".to_string()],
-            tracking_projects: vec!["a/b".to_string()],
-        }],
-        filters: vec![],
-        sort_presets: Vec::new(),
-        label_sort_orders: LabelOrders::default(),
-        kanban_columns: Vec::new(),
-        hide_comment: Some(glab_core::comment_filter::DEFAULT.to_string()),
-    };
-    let parsed: Config = toml::from_str(&generate_toml(&config)).expect("must parse");
-    glab_core::comment_filter::CommentFilter::new(parsed.hide_comment.as_deref().unwrap())
-        .expect("the generated rule must compile");
 }
