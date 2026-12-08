@@ -14,7 +14,7 @@ impl App {
             return; // a refresh is already running — don't stack another cycle
         }
         self.ui.loading = true;
-        self.ui.fetch_started_at = Some(Self::now_millis());
+        self.ui.fetch_started_at = Some(std::time::Instant::now());
         // Promoted to `last_fetched_at` only once every leg has succeeded;
         // see `record_fetch_done`.
         self.ui.fetch_pending_at = Some(Self::now_secs());
@@ -77,20 +77,12 @@ impl App {
             .as_secs()
     }
 
-    pub fn now_millis() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX)
-    }
-
     /// Advances the incremental cursor to the fetch *start* time, and only
     /// once every leg has succeeded: a failed leg goes to `cancel_fetch`.
     pub(super) fn record_fetch_done(&mut self) {
         if let Some(started) = self.ui.fetch_started_at {
-            self.ui.last_fetch_ms = Some(Self::now_millis().saturating_sub(started));
+            self.ui.last_fetch_ms =
+                Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         }
         if let Some(ts) = commit_cursor(&mut self.ui.fetch_pending_at, &mut self.ui.fetch_legs_left)
         {
@@ -258,6 +250,9 @@ impl App {
     }
 
     pub(super) fn fetch_unplanned_work_data(&mut self) {
+        if self.data.unplanned_work_state == FetchState::InFlight {
+            return;
+        }
         let Some(current_iter) = self.ui.views.planning.current_iteration.as_ref() else {
             return;
         };
@@ -268,8 +263,7 @@ impl App {
             .issues
             .iter()
             .filter(|i| {
-                i.iteration.as_ref().is_some_and(|it| it.id == current_id)
-                    && !self.data.unplanned_work_cache.contains_key(&i.id)
+                i.in_iteration(&current_id) && !self.data.unplanned_work_cache.contains_key(&i.id)
             })
             .map(|i| {
                 let namespace = self
@@ -294,15 +288,6 @@ impl App {
         self.ctx.spawn(|client| async move {
             AsyncMsg::UnplannedWorkLoaded(client.fetch_iteration_added_dates_batch(items).await)
         });
-    }
-
-    pub(super) fn maybe_fetch_health_data(&mut self) {
-        if self.ui.views.planning.current_iteration.is_none() {
-            return;
-        }
-        if self.data.unplanned_work_state != FetchState::InFlight {
-            self.fetch_unplanned_work_data();
-        }
     }
 }
 
