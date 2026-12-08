@@ -996,8 +996,6 @@ pub fn compute_health(
 
     let done_issues = iter_issues.iter().filter(|i| i.is_done()).count();
 
-    // Burn rate — precision loss is fine for small counts
-    #[allow(clippy::cast_precision_loss)]
     let burn_rate = if days_total > 0 && total_issues > 0 {
         let expected_pct = days_elapsed as f64 / days_total as f64;
         let actual_pct = done_issues as f64 / total_issues as f64;

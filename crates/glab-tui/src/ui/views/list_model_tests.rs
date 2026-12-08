@@ -168,7 +168,7 @@ fn test_handle_fuzzy_input_enter_confirms() {
 
     assert_eq!(f.handle_fuzzy_input(&key(KeyCode::Enter)), Some(false));
     assert!(!f.is_searching());
-    assert_eq!(f.fuzzy_query, "test"); // query preserved
+    assert_eq!(f.fuzzy_query, "test");
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn test_handle_fuzzy_input_esc_cancels() {
 
     assert_eq!(f.handle_fuzzy_input(&key(KeyCode::Esc)), Some(true));
     assert!(!f.is_searching());
-    assert_eq!(f.fuzzy_query, ""); // query cleared
+    assert_eq!(f.fuzzy_query, "");
 }
 
 #[test]

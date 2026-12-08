@@ -142,7 +142,7 @@ fn fetch_or_show_status_chord(
     ui.loading = true;
     ctx.spawn(|client| async move {
         let result = client.fetch_work_item_statuses(&project).await;
-        AsyncMsg::StatusesLoaded(result, project, issue_id, iid, close_only)
+        AsyncMsg::StatusesLoaded(result, project, Some((issue_id, iid)), close_only)
     });
 }
 

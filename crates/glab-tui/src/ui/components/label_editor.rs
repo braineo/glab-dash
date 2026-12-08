@@ -349,7 +349,7 @@ fn render_chord_mode(
             state.max_code_len.saturating_sub(typed_len),
         )
     };
-    lines.push(Line::from(vec![])); // spacer
+    lines.push(Line::from(vec![]));
     lines.push(Line::from(hint_spans));
 
     frame.render_widget(Paragraph::new(lines), inner);

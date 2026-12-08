@@ -60,7 +60,6 @@ impl CommentInput {
                     self.start_isearch();
                     return InputAction::Continue;
                 }
-                // Set the mark, or drop one already set.
                 KeyCode::Char(' ') | KeyCode::Null => {
                     if self.textarea.is_selecting() {
                         self.textarea.cancel_selection();
@@ -72,7 +71,6 @@ impl CommentInput {
                 _ => {}
             }
         }
-        // Copy the region into the yank buffer, pasted with Ctrl+Y.
         if key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('w') {
             self.textarea.copy();
             self.textarea.cancel_selection();

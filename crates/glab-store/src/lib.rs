@@ -9,7 +9,6 @@ use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, Work
 
 const SCHEMA_VERSION: u32 = 5;
 
-/// All methods are synchronous.
 pub struct Db {
     conn: Connection,
 }

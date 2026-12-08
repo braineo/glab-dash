@@ -199,26 +199,27 @@ impl App {
                 self.ui.dirty.labels = true;
                 self.ui.pending_cmds.push(Cmd::PersistLabels);
             }
-            AsyncMsg::StatusesLoaded(result, project, issue_id, iid, close_only) => {
+            AsyncMsg::StatusesLoaded(result, project, chord, close_only) => {
                 self.ui.loading = false;
-                let is_background = issue_id.is_empty() && iid.is_empty();
                 match result {
                     Ok(statuses) => {
-                        if statuses.is_empty() && !is_background {
-                            let item_state = self
-                                .ui
-                                .views
-                                .issue_list
-                                .selected_issue(&self.data.issues)
-                                .or_else(|| self.current_detail_issue())
-                                .map_or("opened".to_string(), |i| i.state.clone());
-                            issue_actions::show_close_reopen_confirm(
-                                &issue_id,
-                                &iid,
-                                &item_state,
-                                &mut self.ui,
-                            );
-                        } else if !statuses.is_empty() {
+                        if statuses.is_empty() {
+                            if let Some((issue_id, iid)) = &chord {
+                                let item_state = self
+                                    .ui
+                                    .views
+                                    .issue_list
+                                    .selected_issue(&self.data.issues)
+                                    .or_else(|| self.current_detail_issue())
+                                    .map_or("opened".to_string(), |i| i.state.clone());
+                                issue_actions::show_close_reopen_confirm(
+                                    issue_id,
+                                    iid,
+                                    &item_state,
+                                    &mut self.ui,
+                                );
+                            }
+                        } else {
                             self.data
                                 .work_item_statuses
                                 .insert(project.clone(), statuses);
@@ -226,13 +227,13 @@ impl App {
                             self.ui.pending_cmds.push(Cmd::PersistStatuses {
                                 project: project.clone(),
                             });
-                            if !is_background
+                            if let Some((issue_id, iid)) = &chord
                                 && let Some(statuses) = self.data.work_item_statuses.get(&project)
                             {
                                 issue_actions::build_status_chord(
                                     &project,
-                                    &issue_id,
-                                    &iid,
+                                    issue_id,
+                                    iid,
                                     close_only,
                                     statuses,
                                     &self.data,
@@ -242,7 +243,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        if !is_background {
+                        if chord.is_some() {
                             self.show_error(format!("Statuses: {e:#}"));
                         }
                     }
