@@ -131,10 +131,7 @@ impl App {
                 let Some(issue) = ui.views.issue_detail.item.as_ref() else {
                     return EventResult::Bubble;
                 };
-                let related = data
-                    .related_by_gid
-                    .get(issue.gid())
-                    .map_or(&[][..], Vec::as_slice);
+                let related = data.related_of(issue.gid());
                 let cx = DetailCtx::of(issue, related);
                 ui.views
                     .issue_detail
@@ -144,10 +141,7 @@ impl App {
                 let Some(mr) = ui.views.mr_detail.item.as_ref() else {
                     return EventResult::Bubble;
                 };
-                let related = data
-                    .related_by_gid
-                    .get(mr.gid())
-                    .map_or(&[][..], Vec::as_slice);
+                let related = data.related_of(mr.gid());
                 let cx = DetailCtx::of(mr, related);
                 ui.views
                     .mr_detail
