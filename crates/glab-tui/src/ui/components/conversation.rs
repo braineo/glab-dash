@@ -238,8 +238,12 @@ pub fn draft_reply(conv: &Conversation, body: &DetailBody) -> Overlay {
         .map_or(CommentTarget::NewThread, |d| {
             CommentTarget::Reply(d.id.clone())
         });
+    draft(CommentInput::default(), target)
+}
+
+fn draft(input: CommentInput, target: CommentTarget) -> Overlay {
     Overlay::CommentInput {
-        input: Box::new(CommentInput::default()),
+        input: Box::new(input),
         autocomplete: Box::default(),
         target,
     }
@@ -248,19 +252,14 @@ pub fn draft_reply(conv: &Conversation, body: &DetailBody) -> Overlay {
 /// Whether the edit is allowed is GitLab's call, so this always offers it.
 pub fn draft_edit(conv: &Conversation, body: &DetailBody) -> Option<Overlay> {
     let note = conv.note_at_cursor(body)?;
-    Some(Overlay::CommentInput {
-        input: Box::new(CommentInput::with_text(&note.body)),
-        autocomplete: Box::default(),
-        target: CommentTarget::Edit(note.id),
-    })
+    Some(draft(
+        CommentInput::with_text(&note.body),
+        CommentTarget::Edit(note.id),
+    ))
 }
 
 pub fn draft_new_thread() -> Overlay {
-    Overlay::CommentInput {
-        input: Box::new(CommentInput::default()),
-        autocomplete: Box::default(),
-        target: CommentTarget::NewThread,
-    }
+    draft(CommentInput::default(), CommentTarget::NewThread)
 }
 
 /// Built from the note, not the row that renders it: the row carries the
