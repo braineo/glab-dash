@@ -31,7 +31,7 @@ should_implement_trait = "allow"    # `Field::from_str` etc. wrap the strum-deri
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-comrak = "0.55"
+comrak = "1.3"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dirs = "7"
 futures = "0.3"
@@ -65,7 +65,7 @@ wiremock = "0.6"
 urlencoding = "2.1.3"
 
 [profile.release]
-opt-level = 'z'
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = 'abort'

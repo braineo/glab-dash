@@ -526,7 +526,7 @@ pub fn label_spans(label: &str, server_color: Option<&str>) -> Vec<Span<'static>
 }
 
 /// Separators included.
-fn label_chip_width(label: &str) -> usize {
+pub fn label_chip_width(label: &str) -> usize {
     let n: Vec<&str> = glab_core::label::segments(label).collect();
     let text: usize = n.iter().map(|s| s.len()).sum();
     text + n.len()
@@ -564,6 +564,14 @@ pub fn labels_compact(labels: &[String], max_width: usize, colors: &LabelColors)
         used += chip_w;
     }
     Line::from(spans)
+}
+
+pub fn fg(color: Color) -> Style {
+    Style::default().fg(color)
+}
+
+pub fn bold(color: Color) -> Style {
+    fg(color).add_modifier(Modifier::BOLD)
 }
 
 pub fn title_style() -> Style {
@@ -633,6 +641,25 @@ pub fn status_style(status: &str) -> Style {
         Style::default().fg(magenta())
     } else {
         Style::default().fg(yellow())
+    }
+}
+
+pub fn state_icon(state: &str) -> &'static str {
+    match state {
+        "opened" => ICON_OPEN,
+        "closed" => ICON_CLOSED,
+        "merged" => ICON_MERGED,
+        _ => " ",
+    }
+}
+
+pub fn pipeline_icon(status: &str) -> &'static str {
+    match status {
+        "success" | "passed" => ICON_PIPELINE_OK,
+        "failed" => ICON_PIPELINE_FAIL,
+        "running" => ICON_PIPELINE_RUN,
+        "pending" => ICON_PIPELINE_WAIT,
+        _ => " ",
     }
 }
 
@@ -941,64 +968,6 @@ mod dump {
                 h(t.blue),
                 h(t.magenta),
                 h(t.cyan),
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod code_contrast {
-    use super::THEMES;
-    use crate::ui::highlight::opaque;
-    use palette::Srgb;
-    use palette::color_difference::Wcag21RelativeContrast;
-    use std::str::FromStr;
-    use syntect::highlighting::Highlighter;
-    use syntect::parsing::ScopeStack;
-
-    #[test]
-    #[ignore = "probe"]
-    fn comment_over_code_bg() {
-        let mut worst: Vec<(f64, f64, String)> = Vec::new();
-        for t in THEMES.iter() {
-            let syntax = crate::ui::highlight::theme(&t.name).unwrap();
-            let h = Highlighter::new(syntax);
-            let base = syntax
-                .settings
-                .background
-                .map_or_else(|| Srgb::new(0.0, 0.0, 0.0), opaque);
-            for scope in ["comment", "string", "keyword"] {
-                let st = ScopeStack::from_str(scope).unwrap();
-                let fg = opaque(h.style_for_stack(st.as_slice()).foreground);
-                let on_theme = fg.relative_contrast(base);
-                let on_code = fg.relative_contrast(t.code_bg);
-                worst.push((on_code, on_theme, format!("{} {scope}", t.name)));
-            }
-        }
-        worst.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (on_code, on_theme, what) in worst.iter().take(12) {
-            println!("{on_code:5.2} on code_bg (was {on_theme:5.2} on theme bg)  {what}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod probe7 {
-    #[test]
-    #[ignore = "probe"]
-    fn raw_settings() {
-        for name in crate::ui::highlight::theme_names() {
-            let s = &crate::ui::highlight::theme(&name).unwrap().settings;
-            let f = |c: Option<syntect::highlighting::Color>| match c {
-                Some(c) => format!("#{:02x}{:02x}{:02x}/a{:02x}", c.r, c.g, c.b, c.a),
-                None => "        NONE  ".to_string(),
-            };
-            println!(
-                "{:<24} bg={} fg={} sel={}",
-                name,
-                f(s.background),
-                f(s.foreground),
-                f(s.selection)
             );
         }
     }
