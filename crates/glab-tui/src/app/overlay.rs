@@ -20,7 +20,7 @@ impl App {
                     .issue_detail
                     .issue
                     .iter()
-                    .flat_map(|i| i.author.iter())
+                    .flat_map(|i| i.author.iter().chain(&i.assignees))
                     .collect::<Vec<_>>(),
             ),
             View::MrDetail => (
@@ -29,7 +29,7 @@ impl App {
                     .mr_detail
                     .mr
                     .iter()
-                    .flat_map(|m| m.author.iter().chain(&m.reviewers))
+                    .flat_map(|m| m.author.iter().chain(&m.reviewers).chain(&m.assignees))
                     .collect(),
             ),
             _ => (None, Vec::new()),
