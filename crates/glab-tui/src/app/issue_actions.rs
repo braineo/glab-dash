@@ -33,26 +33,12 @@ pub fn handle_action_key(
     ui: &mut UiState,
 ) -> EventResult {
     match action {
-        KeyAction::OpenBrowser => {
-            let _ = open::that_detached(&issue.web_url);
-        }
-        KeyAction::SetStatus => {
+        KeyAction::SetStatus | KeyAction::ToggleState => {
             fetch_or_show_status_chord(
                 issue.project_path(),
                 &issue.id,
                 &issue.iid,
-                false,
-                ctx,
-                data,
-                ui,
-            );
-        }
-        KeyAction::ToggleState => {
-            fetch_or_show_status_chord(
-                issue.project_path(),
-                &issue.id,
-                &issue.iid,
-                true,
+                action == KeyAction::ToggleState,
                 ctx,
                 data,
                 ui,

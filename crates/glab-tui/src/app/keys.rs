@@ -108,14 +108,10 @@ impl App {
                 issue_actions::handle_action_key(issue, action, &self.ctx, &self.data, &mut self.ui)
             }
             FocusedItem::Mr { project, iid } => {
-                let Some(mr) = self
-                    .data
-                    .mrs
-                    .iter()
-                    .find(|m| m.iid == *iid && m.project_path() == *project)
-                else {
+                let Some(pos) = super::mr_position(&self.data, project, iid) else {
                     return EventResult::Bubble;
                 };
+                let mr = &self.data.mrs[pos];
                 mr_actions::handle_action_key(mr, action, &self.ctx, &self.data, &mut self.ui)
             }
         }
