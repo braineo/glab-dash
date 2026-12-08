@@ -145,6 +145,11 @@ impl Config {
         members
     }
 
+    /// `None` spans every team's.
+    pub fn members(&self, team: Option<usize>) -> Vec<String> {
+        team.map_or_else(|| self.all_members(), |idx| self.team_members(idx))
+    }
+
     pub fn team_members(&self, team_idx: usize) -> Vec<String> {
         self.teams.get(team_idx).map_or_default(|t| {
             let mut m = t.members.clone();

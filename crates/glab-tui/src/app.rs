@@ -400,10 +400,7 @@ impl App {
 
     /// Every configured member in "All" mode, the team's otherwise.
     fn picker_members(&self) -> Vec<String> {
-        match self.ui.active_team {
-            Some(idx) => self.ctx.config.team_members(idx),
-            None => self.ctx.config.all_members(),
-        }
+        self.ctx.config.members(self.ui.active_team)
     }
 
     fn rebuild_label_color_map(&mut self) {

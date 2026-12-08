@@ -223,10 +223,7 @@ pub fn render(
         .collect();
     let col_rects = Layout::horizontal(constraints).split(area);
 
-    let team_members = match active_team {
-        Some(idx) => config.team_members(idx),
-        None => config.all_members(),
-    };
+    let team_members = config.members(active_team);
 
     for (vi, &col_idx) in visible.iter().enumerate() {
         let is_focused = col_idx == state.focused_column;
