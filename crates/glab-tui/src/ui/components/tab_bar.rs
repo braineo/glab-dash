@@ -1,6 +1,6 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -56,29 +56,22 @@ pub fn render(frame: &mut Frame, area: Rect, current_view: View) {
     for tab in TABS {
         let is_active = tab.view == active;
 
-        if is_active {
-            spans.push(Span::styled(
-                format!(" {} ", tab.icon),
-                styles::fg(styles::cyan())
-                    .bg(styles::highlight())
-                    .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(
+        let (icon_style, label, label_style) = if is_active {
+            let on = |color| styles::bold(color).bg(styles::highlight());
+            (
+                on(styles::cyan()),
                 format!("{} ", tab.label),
-                styles::fg(styles::text_bright())
-                    .bg(styles::highlight())
-                    .add_modifier(Modifier::BOLD),
-            ));
+                on(styles::text_bright()),
+            )
         } else {
-            spans.push(Span::styled(
-                format!(" {} ", tab.icon),
+            (
                 styles::fg(styles::text_dim()).bg(styles::surface()),
-            ));
-            spans.push(Span::styled(
                 format!("{}:{} ", tab.key, tab.label),
                 styles::fg(styles::text()).bg(styles::surface()),
-            ));
-        }
+            )
+        };
+        spans.push(Span::styled(format!(" {} ", tab.icon), icon_style));
+        spans.push(Span::styled(label, label_style));
     }
 
     let used: usize = spans.iter().map(Span::width).sum();
