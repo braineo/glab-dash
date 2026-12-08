@@ -213,42 +213,43 @@ impl Db {
         Ok(())
     }
 
+    fn load<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<T>> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        parse_rows(sql, stmt.query_map(params, |row| row.get(0))?)
+    }
+
     pub fn load_issues(&self, state: Option<&str>) -> Result<Vec<Issue>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT data FROM issues WHERE ?1 IS NULL OR state = ?1")?;
-        parse_rows("issues", stmt.query_map(params![state], |row| row.get(0))?)
+        self.load(
+            "SELECT data FROM issues WHERE ?1 IS NULL OR state = ?1",
+            params![state],
+        )
     }
 
     pub fn load_closed_issues_in_iteration(&self, iteration_id: &str) -> Result<Vec<Issue>> {
-        let mut stmt = self.conn.prepare_cached(
+        self.load(
             "SELECT data FROM issues
              WHERE state = 'closed' AND json_extract(data, '$.iteration.id') = ?1",
-        )?;
-        parse_rows(
-            "issues",
-            stmt.query_map(params![iteration_id], |row| row.get(0))?,
+            params![iteration_id],
         )
     }
 
     pub fn load_mrs(&self, state: Option<&str>) -> Result<Vec<MergeRequest>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT data FROM merge_requests WHERE ?1 IS NULL OR state = ?1")?;
-        parse_rows(
-            "merge_requests",
-            stmt.query_map(params![state], |row| row.get(0))?,
+        self.load(
+            "SELECT data FROM merge_requests WHERE ?1 IS NULL OR state = ?1",
+            params![state],
         )
     }
 
     pub fn load_labels(&self) -> Result<Vec<ProjectLabel>> {
-        let mut stmt = self.conn.prepare_cached("SELECT data FROM labels")?;
-        parse_rows("labels", stmt.query_map([], |row| row.get(0))?)
+        self.load("SELECT data FROM labels", [])
     }
 
     pub fn load_iterations(&self) -> Result<Vec<Iteration>> {
-        let mut stmt = self.conn.prepare_cached("SELECT data FROM iterations")?;
-        parse_rows("iterations", stmt.query_map([], |row| row.get(0))?)
+        self.load("SELECT data FROM iterations", [])
     }
 
     pub fn load_work_item_statuses(&self) -> Result<HashMap<String, Vec<WorkItemStatus>>> {
@@ -275,25 +276,13 @@ impl Db {
         closed_before: &str,
         exclude_iteration_id: Option<&str>,
     ) -> Result<Vec<Issue>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT data FROM issues WHERE state = 'closed' AND closed_at >= ?1 AND closed_at <= ?2",
-        )?;
-        let rows = stmt.query_map(params![closed_after, closed_before], |row| {
-            row.get::<_, String>(0)
-        })?;
-        let mut items = Vec::new();
-        for row in rows {
-            let json = row?;
-            if let Ok(item) = serde_json::from_str::<Issue>(&json) {
-                let dominated = exclude_iteration_id.is_some_and(|iter_id| {
-                    item.iteration.as_ref().is_some_and(|i| i.id == iter_id)
-                });
-                if !dominated {
-                    items.push(item);
-                }
-            }
-        }
-        Ok(items)
+        // `IS NOT` rather than `!=`: an issue with no iteration stays in.
+        self.load(
+            "SELECT data FROM issues
+             WHERE state = 'closed' AND closed_at >= ?1 AND closed_at <= ?2
+               AND (?3 IS NULL OR json_extract(data, '$.iteration.id') IS NOT ?3)",
+            params![closed_after, closed_before, exclude_iteration_id],
+        )
     }
 
     pub fn set_kv<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
@@ -321,7 +310,7 @@ impl Db {
 
 /// A row whose JSON no longer matches the type is logged and skipped.
 fn parse_rows<T: DeserializeOwned>(
-    table: &str,
+    sql: &str,
     rows: impl Iterator<Item = rusqlite::Result<String>>,
 ) -> Result<Vec<T>> {
     let mut items = Vec::new();
@@ -329,7 +318,7 @@ fn parse_rows<T: DeserializeOwned>(
         let json = row?;
         match serde_json::from_str(&json) {
             Ok(item) => items.push(item),
-            Err(e) => tracing::warn!(table, error = %e, "cached row no longer readable, skipped"),
+            Err(e) => tracing::warn!(sql, error = %e, "cached row no longer readable, skipped"),
         }
     }
     Ok(items)
