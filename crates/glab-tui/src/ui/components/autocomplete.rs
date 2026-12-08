@@ -5,16 +5,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
 
 use crate::ui::styles;
-use glab_core::domain::{Issue, MergeRequest};
+use glab_core::domain::{Issue, Item, MergeRequest};
 
 const MAX_VISIBLE: usize = 6;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompletionKind {
-    User,
-    Issue,
-    MergeRequest,
-}
 
 #[derive(Debug, Clone)]
 pub struct CompletionItem {
@@ -25,8 +18,8 @@ pub struct CompletionItem {
 
 #[derive(Default)]
 pub struct AutocompleteState {
-    pub active: bool,
-    pub kind: Option<CompletionKind>,
+    /// The character that opened the list: `@`, `#` or `!`.
+    trigger: Option<char>,
     pub trigger_pos: usize,
     pub query: String,
     pub items: Vec<CompletionItem>,
@@ -47,7 +40,7 @@ impl AutocompleteState {
         let mut found_trigger = None;
 
         for (i, ch) in before.char_indices().rev() {
-            if ch.is_whitespace() || ch == '\n' {
+            if ch.is_whitespace() {
                 break;
             }
             if ch == '@' || ch == '#' || ch == '!' {
@@ -61,46 +54,26 @@ impl AutocompleteState {
             return;
         };
 
-        let kind = match trigger_char {
-            '@' => CompletionKind::User,
-            '#' => CompletionKind::Issue,
-            '!' => CompletionKind::MergeRequest,
-            _ => unreachable!(),
-        };
-
         let query = &text[pos + trigger_char.len_utf8()..cursor_byte_pos];
 
-        if self.kind.as_ref() != Some(&kind) || self.trigger_pos != pos {
-            self.kind = Some(kind.clone());
+        if self.trigger != Some(trigger_char) || self.trigger_pos != pos {
+            self.trigger = Some(trigger_char);
             self.trigger_pos = pos;
-            self.items = match kind {
-                CompletionKind::User => members
+            self.items = match trigger_char {
+                '@' => members
                     .iter()
                     .map(|m| CompletionItem {
                         label: m.clone(),
                         insert: format!("@{m}"),
                     })
                     .collect(),
-                CompletionKind::Issue => issues
-                    .iter()
-                    .map(|ti| CompletionItem {
-                        label: format!("{} {}", ti.iid, ti.title),
-                        insert: ti.reference.clone(),
-                    })
-                    .collect(),
-                CompletionKind::MergeRequest => mrs
-                    .iter()
-                    .map(|tm| CompletionItem {
-                        label: format!("{} {}", tm.iid, tm.title),
-                        insert: tm.reference.clone(),
-                    })
-                    .collect(),
+                '#' => reference_items(issues),
+                _ => reference_items(mrs),
             };
         }
 
         self.query = query.to_string();
         self.refilter();
-        self.active = !self.filtered.is_empty();
     }
 
     fn refilter(&mut self) {
@@ -113,8 +86,7 @@ impl AutocompleteState {
     }
 
     pub fn dismiss(&mut self) {
-        self.active = false;
-        self.kind = None;
+        self.trigger = None;
         self.items.clear();
         self.filtered.clear();
         self.selected = 0;
@@ -130,26 +102,35 @@ impl AutocompleteState {
         self.selected = self.selected.saturating_sub(1);
     }
 
+    pub fn is_active(&self) -> bool {
+        !self.filtered.is_empty()
+    }
+
     pub fn selected_item(&self) -> Option<&CompletionItem> {
         let idx = *self.filtered.get(self.selected)?;
         self.items.get(idx)
     }
 }
 
+fn reference_items<T: Item>(items: &[T]) -> Vec<CompletionItem> {
+    items
+        .iter()
+        .map(|item| CompletionItem {
+            label: format!("{} {}", item.iid(), item.title()),
+            insert: item.reference().to_string(),
+        })
+        .collect()
+}
+
 pub fn render(frame: &mut Frame, input_area: Rect, state: &AutocompleteState) {
-    if !state.active || state.filtered.is_empty() {
+    if !state.is_active() {
         return;
     }
 
     let count = state.filtered.len().min(MAX_VISIBLE);
     let height = u16::try_from(count + 2).unwrap_or(u16::MAX); // borders
 
-    let prefix = match &state.kind {
-        Some(CompletionKind::User) => "@",
-        Some(CompletionKind::Issue) => "#",
-        Some(CompletionKind::MergeRequest) => "!",
-        None => "",
-    };
+    let prefix = state.trigger.map_or_default(String::from);
 
     let dropdown = Rect {
         x: input_area.x + 1,
@@ -176,7 +157,7 @@ pub fn render(frame: &mut Frame, input_area: Rect, state: &AutocompleteState) {
                 styles::fg(styles::overlay_text())
             };
             let line = Line::from(vec![
-                Span::styled(prefix, styles::fg(styles::overlay_text_dim())),
+                Span::styled(prefix.clone(), styles::fg(styles::overlay_text_dim())),
                 Span::styled(&item.label, style),
             ]);
             ListItem::new(line)
