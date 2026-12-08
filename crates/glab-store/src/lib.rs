@@ -336,10 +336,6 @@ mod tests {
             iid: id.to_string(),
             title: format!("Issue {id}"),
             state: state.to_string(),
-            author: None,
-            assignees: vec![],
-            labels: vec![],
-            milestone: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             closed_at: if state == "closed" {
@@ -347,13 +343,8 @@ mod tests {
             } else {
                 None
             },
-            web_url: String::new(),
-            description: None,
-            user_notes_count: 0,
             reference: format!("test/project#{id}"),
-            status: None,
-            iteration: None,
-            weight: None,
+            ..Default::default()
         }
     }
 
@@ -363,27 +354,12 @@ mod tests {
             iid: id.to_string(),
             title: format!("MR {id}"),
             state: state.to_string(),
-            author: None,
-            assignees: vec![],
-            reviewers: vec![],
-            labels: vec![],
-            milestone: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            web_url: None,
-            description: None,
-            draft: false,
             source_branch: "feature".to_string(),
             target_branch: "main".to_string(),
-            head_pipeline: None,
-            user_notes_count: None,
             reference: format!("test/project!{id}"),
-            approved_by: vec![],
-            diff_stats_summary: None,
-            approved: None,
-            resolvable_discussions_count: None,
-            resolved_discussions_count: None,
-            detailed_merge_status: None,
+            ..Default::default()
         }
     }
 

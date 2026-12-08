@@ -1134,18 +1134,9 @@ mod tests {
             iid: id.to_string(),
             title: format!("Issue {id}"),
             state: "opened".to_string(),
-            author: None,
-            assignees: vec![],
-            labels: vec![],
-            milestone: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            closed_at: None,
-            web_url: String::new(),
-            description: None,
-            user_notes_count: 0,
             reference: format!("test/project#{id}"),
-            status: None,
             iteration: iteration_id.map(|id| glab_core::domain::Iteration {
                 id: id.to_string(),
                 title: Some("Sprint 1".to_string()),
@@ -1153,7 +1144,7 @@ mod tests {
                 due_date: None,
                 state: "current".to_string(),
             }),
-            weight: None,
+            ..Default::default()
         }
     }
 

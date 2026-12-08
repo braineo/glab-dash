@@ -77,7 +77,7 @@ impl StatusValue {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
     /// Normalized to the `WorkItem` prefix, which is what mutations take.
@@ -202,23 +202,14 @@ mod tests {
             iid: "7".to_string(),
             title: "an issue".to_string(),
             state: state.to_string(),
-            author: None,
-            assignees: Vec::new(),
-            labels: Vec::new(),
-            milestone: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            closed_at: None,
-            web_url: String::new(),
-            description: None,
-            user_notes_count: 0,
             reference: "team/app#7".to_string(),
             status: status.map(|(name, category)| StatusValue {
                 name: name.to_string(),
                 category: Some(category.to_string()),
             }),
-            iteration: None,
-            weight: None,
+            ..Default::default()
         }
     }
 
