@@ -7,7 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 /// All methods are synchronous.
 pub struct Db {
@@ -112,6 +112,15 @@ impl Db {
             )?;
         }
 
+        if version < 4 {
+            // Serves `load_closed_issues_in_iteration`, whose WHERE clause must
+            // repeat this expression verbatim for the planner to use it.
+            self.conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_issues_closed_iteration
+                 ON issues(json_extract(data, '$.iteration.id')) WHERE state = 'closed';",
+            )?;
+        }
+
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -209,6 +218,17 @@ impl Db {
             .conn
             .prepare_cached("SELECT data FROM issues WHERE ?1 IS NULL OR state = ?1")?;
         parse_rows("issues", stmt.query_map(params![state], |row| row.get(0))?)
+    }
+
+    pub fn load_closed_issues_in_iteration(&self, iteration_id: &str) -> Result<Vec<Issue>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT data FROM issues
+             WHERE state = 'closed' AND json_extract(data, '$.iteration.id') = ?1",
+        )?;
+        parse_rows(
+            "issues",
+            stmt.query_map(params![iteration_id], |row| row.get(0))?,
+        )
     }
 
     pub fn load_mrs(&self, state: Option<&str>) -> Result<Vec<MergeRequest>> {
@@ -490,6 +510,29 @@ mod tests {
         let loaded = db.load_labels().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "bug");
+    }
+
+    #[test]
+    fn closed_issues_are_loaded_by_iteration() {
+        let db = Db::open_in_memory().unwrap();
+        let mut in_iteration = make_issue(1, "closed");
+        in_iteration.iteration = Some(Iteration {
+            id: "it-1".to_string(),
+            title: None,
+            start_date: None,
+            due_date: None,
+            state: "closed".to_string(),
+        });
+        let mut still_open = in_iteration.clone();
+        still_open.id = "3".to_string();
+        still_open.iid = "3".to_string();
+        still_open.state = "opened".to_string();
+        db.upsert_issues(&[in_iteration, make_issue(2, "closed"), still_open])
+            .unwrap();
+
+        let loaded = db.load_closed_issues_in_iteration("it-1").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "1");
     }
 
     #[test]
