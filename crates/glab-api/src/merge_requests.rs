@@ -9,7 +9,9 @@ use strum::IntoStaticStr;
 use glab_core::domain::MergeRequest;
 use urlencoding::encode;
 
-use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload, join_walks};
+use crate::client::{
+    GitLabClient, PAGE_SIZE, document, get_mutation_payload, join_walks, state_value,
+};
 use crate::wire::{ProjectMrsQuery, UserMrsQuery};
 
 const MR_FIELDS: &str = r"
@@ -87,28 +89,23 @@ impl GitLabClient {
             MR_FIELDS,
         );
 
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, project) in projects.iter().enumerate() {
-            let client = self.clone();
-            let query = query.clone();
-            let project = project.clone();
-            let updated_after = updated_after.map(str::to_string);
-            set.spawn(async move {
-                let mrs = client
-                    .paginate::<MergeRequest, ProjectMrsQuery>("listProjectMrs", &query, |after| {
-                        serde_json::json!({
-                            "projectPath": project,
-                            "state": state_value(state),
-                            "updatedAfter": updated_after,
-                            "after": after,
-                            "first": PAGE_SIZE,
-                        })
-                    })
-                    .await;
-                (idx, mrs)
-            });
-        }
-        join_walks(set, |m| &m.id).await
+        let updated_after = updated_after.map(str::to_string);
+        self.walk_each::<MergeRequest, ProjectMrsQuery>(
+            "listProjectMrs",
+            query,
+            projects,
+            |m| &m.id,
+            move |project, after| {
+                serde_json::json!({
+                    "projectPath": project,
+                    "state": state_value(state),
+                    "updatedAfter": updated_after,
+                    "after": after,
+                    "first": PAGE_SIZE,
+                })
+            },
+        )
+        .await
     }
 
     /// Three paginated queries per member — the slowest call in a refresh, so
@@ -310,8 +307,4 @@ impl GitLabClient {
             .json(&serde_json::json!({ "should_remove_source_branch": true }));
         Self::send::<IgnoredAny>(request).await.map(drop)
     }
-}
-
-fn state_value(state: Option<MrState>) -> Value {
-    state.map_or(Value::Null, |s| Value::from(<&'static str>::from(s)))
 }
