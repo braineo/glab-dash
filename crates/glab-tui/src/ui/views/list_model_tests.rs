@@ -391,3 +391,21 @@ fn paging_moves_one_viewport() {
     list.nav(KeyAction::PageUp);
     assert_eq!(list.table_state.selected(), Some(5));
 }
+
+#[test]
+fn window_scrolls_only_as_far_as_the_cursor_needs() {
+    let mut list = ItemList::<()> {
+        indices: (0..100).collect(),
+        ..Default::default()
+    };
+    list.set_limit(10);
+    list.table_state.select(Some(25));
+    let (rows, state) = list.window();
+    assert_eq!(rows, 16..26);
+    assert_eq!(state.selected(), Some(9));
+
+    list.table_state.select(Some(20));
+    assert_eq!(list.window().0, 16..26, "cursor still on screen");
+    list.table_state.select(Some(3));
+    assert_eq!(list.window().0, 3..13);
+}

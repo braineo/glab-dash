@@ -107,6 +107,22 @@ impl<T> ItemList<T> {
         *offset = (*offset).min(max);
     }
 
+    /// The rows on screen, and the state for a table built from those alone.
+    /// Ratatui styles and measures every row it is handed, so a long list
+    /// hands it one screenful.  Call after `set_limit`.
+    pub fn window(&mut self) -> (std::ops::Range<usize>, TableState) {
+        let height = self.limit.max(1);
+        let selected = self.table_state.selected();
+        let mut offset = self.table_state.offset();
+        if let Some(sel) = selected {
+            offset = offset.clamp((sel + 1).saturating_sub(height), sel);
+        }
+        *self.table_state.offset_mut() = offset;
+        let end = (offset + height).min(self.indices.len());
+        let state = TableState::default().with_selected(selected.map(|sel| sel - offset));
+        (offset..end, state)
+    }
+
     pub fn clamp_selection(&mut self) {
         if self.indices.is_empty() {
             self.table_state.select(None);

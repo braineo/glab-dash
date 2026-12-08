@@ -132,11 +132,15 @@ pub fn render(
 
     let now = chrono::Utc::now();
     let selected_idx = state.list.table_state.selected();
-    let rows: Vec<Row> = state
+    let table_block = list_model::search_block("Merge Requests", &state.filter);
+    // Header row plus its bottom margin.
+    state
         .list
-        .indices
-        .iter()
-        .enumerate()
+        .set_limit(table_block.inner(chunks[1]).height.saturating_sub(2));
+    let (window, mut table_state) = state.list.window();
+    let rows: Vec<Row> = window
+        .clone()
+        .zip(&state.list.indices[window])
         .map(|(row_idx, &idx)| {
             let item = &mrs[idx];
             let source_str = {
@@ -273,19 +277,12 @@ pub fn render(
     .style(styles::header_style())
     .bottom_margin(1);
 
-    let table_block = list_model::search_block("Merge Requests", &state.filter);
-
-    // Header row plus its bottom margin.
-    state
-        .list
-        .set_limit(table_block.inner(chunks[1]).height.saturating_sub(2));
-
     let table = Table::new(rows, widths)
         .header(header)
         .highlight_symbol(styles::ICON_SELECTOR)
         .block(table_block);
 
-    frame.render_stateful_widget(table, chunks[1], &mut state.list.table_state);
+    frame.render_stateful_widget(table, chunks[1], &mut table_state);
 
     if let Some(item) = state.list.selected_item(mrs) {
         let mut spans: Vec<Span> = vec![Span::styled(" Labels: ", styles::help_desc_style())];
