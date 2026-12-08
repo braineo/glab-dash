@@ -94,19 +94,12 @@ struct Label {
 
 #[derive(Deserialize, Default)]
 struct WorkItemWidget {
-    #[serde(default)]
     assignees: Option<Nodes<User>>,
-    #[serde(default)]
     labels: Option<Nodes<Label>>,
-    #[serde(default)]
     milestone: Option<Milestone>,
-    #[serde(default)]
     status: Option<StatusValue>,
-    #[serde(default)]
     description: Option<String>,
-    #[serde(default)]
     iteration: Option<Iteration>,
-    #[serde(default)]
     weight: Option<u32>,
 }
 
@@ -253,27 +246,8 @@ pub(crate) struct WorkItemType {
 
 #[derive(Deserialize)]
 pub(crate) struct WorkItemWidgetDefinition {
-    #[serde(default, rename = "allowedStatuses")]
-    pub allowed_statuses: Option<Vec<WorkItemStatus>>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct WorkItemStatus {
-    id: String,
-    name: String,
-    position: Option<i32>,
-    category: Option<String>,
-}
-
-impl From<WorkItemStatus> for domain::WorkItemStatus {
-    fn from(s: WorkItemStatus) -> Self {
-        domain::WorkItemStatus {
-            id: s.id,
-            name: s.name,
-            position: s.position,
-            category: s.category,
-        }
-    }
+    #[serde(rename = "allowedStatuses")]
+    pub allowed_statuses: Option<Vec<domain::WorkItemStatus>>,
 }
 
 #[derive(Deserialize)]
@@ -294,7 +268,6 @@ pub(crate) struct NotesWorkItem {
 
 #[derive(Deserialize)]
 pub(crate) struct NotesWidget {
-    #[serde(default)]
     pub discussions: Option<Nodes<Discussion>>,
 }
 

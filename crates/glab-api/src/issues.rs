@@ -9,7 +9,7 @@ use strum::IntoStaticStr;
 
 use glab_core::domain::Issue;
 
-use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload, join_walks};
+use crate::client::{GitLabClient, PAGE_SIZE, document, get_mutation_payload, state_value};
 use crate::wire::{RootIssuesQuery, WorkItem, WorkItemsQuery};
 
 /// Deserialized straight into [`glab_core::domain::Issue`].
@@ -100,28 +100,23 @@ impl GitLabClient {
             WORK_ITEM_FIELDS,
         );
 
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, namespace) in namespaces.iter().enumerate() {
-            let client = self.clone();
-            let query = query.clone();
-            let namespace = namespace.clone();
-            let updated_after = updated_after.map(str::to_string);
-            set.spawn(async move {
-                let issues = client
-                    .paginate::<Issue, WorkItemsQuery>("listWorkItems", &query, |after| {
-                        serde_json::json!({
-                            "path": namespace,
-                            "state": state_value(state),
-                            "updatedAfter": updated_after,
-                            "after": after,
-                            "first": PAGE_SIZE,
-                        })
-                    })
-                    .await;
-                (idx, issues)
-            });
-        }
-        join_walks(set, |i| &i.id).await
+        let updated_after = updated_after.map(str::to_string);
+        self.walk_each::<Issue, WorkItemsQuery>(
+            "listWorkItems",
+            query,
+            namespaces,
+            |i| &i.id,
+            move |namespace, after| {
+                serde_json::json!({
+                    "path": namespace,
+                    "state": state_value(state),
+                    "updatedAfter": updated_after,
+                    "after": after,
+                    "first": PAGE_SIZE,
+                })
+            },
+        )
+        .await
     }
 
     /// Instance-wide, so the caller decides which projects' results to keep.
@@ -151,29 +146,24 @@ impl GitLabClient {
             ISSUE_FIELDS,
         );
 
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, member) in members.iter().enumerate() {
-            let client = self.clone();
-            let query = query.clone();
-            let member = member.clone();
-            let updated_after = updated_after.map(str::to_string);
-            set.spawn(async move {
-                let issues = client
-                    .paginate::<Issue, RootIssuesQuery>("listAssignedIssues", &query, |after| {
-                        serde_json::json!({
-                            "assigneeUsernames": [member],
-                            "state": state_value(state),
-                            "types": ["ISSUE"],
-                            "after": after,
-                            "updatedAfter": updated_after,
-                            "first": PAGE_SIZE,
-                        })
-                    })
-                    .await;
-                (idx, issues)
-            });
-        }
-        join_walks(set, |i| &i.id).await
+        let updated_after = updated_after.map(str::to_string);
+        self.walk_each::<Issue, RootIssuesQuery>(
+            "listAssignedIssues",
+            query,
+            members,
+            |i| &i.id,
+            move |member, after| {
+                serde_json::json!({
+                    "assigneeUsernames": [member],
+                    "state": state_value(state),
+                    "types": ["ISSUE"],
+                    "after": after,
+                    "updatedAfter": updated_after,
+                    "first": PAGE_SIZE,
+                })
+            },
+        )
+        .await
     }
 
     /// `input` carries the widget fields to change (`assigneesWidget`,
@@ -250,8 +240,4 @@ impl GitLabClient {
 fn input_with_id(mut input: Value, gid: &str) -> Value {
     input["id"] = serde_json::json!(gid);
     input
-}
-
-fn state_value(state: Option<IssueState>) -> Value {
-    state.map_or(Value::Null, |s| Value::from(<&'static str>::from(s)))
 }

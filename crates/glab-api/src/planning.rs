@@ -78,7 +78,7 @@ impl GitLabClient {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
 
-        Ok(statuses.into_iter().map(WorkItemStatus::from).collect())
+        Ok(statuses)
     }
 
     /// GitLab exposes no field for this; it is the most recent system note

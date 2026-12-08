@@ -126,6 +126,33 @@ impl GitLabClient {
         Ok(all)
     }
 
+    /// One paginated walk per key, all at once; `variables` gets the key and
+    /// the page cursor.  See [`join_walks`] for order and duplicates.
+    pub(crate) async fn walk_each<T, D>(
+        &self,
+        op: &'static str,
+        query: String,
+        keys: &[String],
+        id: impl Fn(&T) -> &str,
+        variables: impl Fn(&str, Option<&str>) -> Value + Clone + Send + Sync + 'static,
+    ) -> Result<Vec<T>>
+    where
+        T: Send + 'static,
+        D: DeserializeOwned + Paged<T> + Send,
+    {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, key) in keys.iter().cloned().enumerate() {
+            let (client, query, variables) = (self.clone(), query.clone(), variables.clone());
+            set.spawn(async move {
+                let items = client
+                    .paginate::<T, D>(op, &query, |after| variables(&key, after))
+                    .await;
+                (idx, items)
+            });
+        }
+        join_walks(set, id).await
+    }
+
     /// Retried on failure, so a write uses `send` instead: this can send
     /// twice.
     pub(crate) async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
@@ -179,6 +206,10 @@ fn join_messages(errors: &[Value], field: Option<&str>) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+pub(crate) fn state_value(state: Option<impl Into<&'static str>>) -> Value {
+    state.map_or(Value::Null, |s| Value::from(s.into()))
 }
 
 /// Both kinds hang their sub-collections off the same shape, under the segment
