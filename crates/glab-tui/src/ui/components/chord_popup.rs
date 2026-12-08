@@ -60,13 +60,7 @@ impl ChordState {
             .collect();
 
         let max_code_len = options.iter().map(|(c, _)| c.len()).max().unwrap_or(1);
-        Self {
-            title: title.to_string(),
-            options,
-            input: String::new(),
-            max_code_len,
-            kind: ChordKind::Generic,
-        }
+        Self::from_options(title, options, max_code_len)
     }
 
     pub fn from_options(title: &str, options: Vec<(String, String)>, max_code_len: usize) -> Self {
@@ -111,24 +105,12 @@ impl ChordState {
     }
 }
 
-fn generate_codes(count: usize, code_len: usize) -> Vec<String> {
-    if code_len == 1 {
-        CHORD_KEYS[..count]
-            .iter()
-            .map(ToString::to_string)
-            .collect()
-    } else {
-        let mut codes = Vec::with_capacity(count);
-        'outer: for &first in CHORD_KEYS {
-            for &second in CHORD_KEYS {
-                codes.push(format!("{first}{second}"));
-                if codes.len() >= count {
-                    break 'outer;
-                }
-            }
-        }
-        codes
-    }
+fn generate_codes(count: usize) -> Vec<String> {
+    CHORD_KEYS
+        .iter()
+        .flat_map(|a| CHORD_KEYS.iter().map(move |b| format!("{a}{b}")))
+        .take(count)
+        .collect()
 }
 
 /// A unique first letter is a 1-char code; where one is shared, *every* sharer
@@ -139,19 +121,19 @@ pub fn generate_name_codes(labels: &[String]) -> Vec<String> {
         return Vec::new();
     }
     if n > 26 {
-        return generate_codes(n, 2);
+        return generate_codes(n);
     }
 
-    let (alpha_chars, groups, first_letter_of) = group_by_first_letter(labels);
+    let (alpha_chars, groups) = group_by_first_letter(labels);
 
     let mut codes = vec![String::new(); n];
 
     for group in &groups {
+        let first = alpha_chars[group[0]][0];
         if group.len() == 1 {
-            codes[group[0]] = first_letter_of[group[0]].to_string();
+            codes[group[0]] = first.to_string();
         } else {
             // All of them, so the first letter narrows rather than selects.
-            let first = first_letter_of[group[0]];
 
             let mut used_second: Vec<char> = Vec::new();
             for &idx in group {
@@ -174,34 +156,24 @@ pub fn generate_priority_codes(labels: &[String]) -> Vec<String> {
         return Vec::new();
     }
     if n > 26 {
-        return generate_codes(n, 2);
+        return generate_codes(n);
     }
 
-    let (alpha_chars, groups, first_letter_of) = group_by_first_letter(labels);
+    let (alpha_chars, groups) = group_by_first_letter(labels);
 
     let mut codes = vec![String::new(); n];
     let mut used: Vec<char> = Vec::new();
 
+    // A group lists its labels in input order, so its first is the primary.
     for group in &groups {
-        let first = first_letter_of[group[0]];
-        let primary = *group.iter().min().unwrap_or(&group[0]);
-        codes[primary] = first.to_string();
+        let first = alpha_chars[group[0]][0];
+        codes[group[0]] = first.to_string();
         used.push(first);
     }
-
-    for group in &groups {
-        if group.len() == 1 {
-            continue;
-        }
-        let primary = *group.iter().min().unwrap_or(&group[0]);
-        for &idx in group {
-            if idx == primary {
-                continue;
-            }
-            if let Some(c) = free_char(&alpha_chars[idx], &used) {
-                codes[idx] = c.to_string();
-                used.push(c);
-            }
+    for &idx in groups.iter().flat_map(|group| &group[1..]) {
+        if let Some(c) = free_char(&alpha_chars[idx], &used) {
+            codes[idx] = c.to_string();
+            used.push(c);
         }
     }
 
@@ -218,10 +190,9 @@ fn free_char(label_chars: &[char], used: &[char]) -> Option<char> {
         .find(|c| !used.contains(c))
 }
 
-/// Returns each label's alpha chars, the indices grouped by first letter, and
-/// those first letters.
-fn group_by_first_letter(labels: &[String]) -> (Vec<Vec<char>>, Vec<Vec<usize>>, Vec<char>) {
-    let n = labels.len();
+/// Returns each label's alpha chars and the label indices grouped by first
+/// letter, each group in input order.
+fn group_by_first_letter(labels: &[String]) -> (Vec<Vec<char>>, Vec<Vec<usize>>) {
     let alpha_chars: Vec<Vec<char>> = labels
         .iter()
         .map(|l| {
@@ -232,31 +203,18 @@ fn group_by_first_letter(labels: &[String]) -> (Vec<Vec<char>>, Vec<Vec<usize>>,
         })
         .collect();
 
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut first_letter_of: Vec<char> = vec!['a'; n];
-    {
-        let mut pairs: Vec<(char, usize)> = alpha_chars
-            .iter()
-            .enumerate()
-            .filter_map(|(i, chars)| chars.first().map(|&c| (c, i)))
-            .collect();
-        pairs.sort_by_key(|&(c, _)| c);
+    let mut pairs: Vec<(char, usize)> = alpha_chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, chars)| chars.first().map(|&c| (c, i)))
+        .collect();
+    pairs.sort_by_key(|&(c, _)| c);
+    let groups = pairs
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|group| group.iter().map(|&(_, i)| i).collect())
+        .collect();
 
-        let mut i = 0;
-        while i < pairs.len() {
-            let ch = pairs[i].0;
-            let mut group = Vec::new();
-            while i < pairs.len() && pairs[i].0 == ch {
-                let idx = pairs[i].1;
-                first_letter_of[idx] = ch;
-                group.push(idx);
-                i += 1;
-            }
-            groups.push(group);
-        }
-    }
-
-    (alpha_chars, groups, first_letter_of)
+    (alpha_chars, groups)
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &ChordState) {
