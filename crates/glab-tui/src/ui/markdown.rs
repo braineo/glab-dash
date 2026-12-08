@@ -1,4 +1,4 @@
-use comrak::nodes::{AstNode, ListType, NodeValue};
+use comrak::nodes::{AstNode, ListType, NodeCode, NodeMath, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -99,17 +99,15 @@ fn render_node<'a>(
         NodeValue::CodeBlock(cb) => {
             let code_bg = styles::code_bg();
             let panel = styles::theme().code_bg;
-            if cb.info.is_empty() {
-                lines.push(Line::from(vec![
-                    Span::raw(indent.to_string()),
-                    Span::styled("╭───", styles::fg(styles::border())),
-                ]));
+            let header = if cb.info.is_empty() {
+                "╭───".to_string()
             } else {
-                lines.push(Line::from(vec![
-                    Span::raw(indent.to_string()),
-                    Span::styled(format!("╭─ {} ", cb.info), styles::fg(styles::border())),
-                ]));
-            }
+                format!("╭─ {} ", cb.info)
+            };
+            lines.push(Line::from(vec![
+                Span::raw(indent.to_string()),
+                Span::styled(header, styles::fg(styles::border())),
+            ]));
             let body = cb.literal.trim_end();
             let rail = Span::styled("│ ", styles::fg(styles::border()));
             match highlight::code_lines(&cb.info, body, styles::theme_name(), panel) {
@@ -245,33 +243,22 @@ fn render_list_item<'a>(
     };
 
     let mut children = node.children().peekable();
-    let (prefix, prefix_style) = if let Some(first) = children.peek() {
-        if let NodeValue::TaskItem(task) = &first.data.borrow().value {
-            let checked = task.symbol.is_some();
-            let p = if checked {
-                format!("{indent}{bullet}✓ ")
-            } else {
-                format!("{indent}{bullet}○ ")
-            };
-            let s = if checked {
-                styles::fg(styles::green())
-            } else {
-                styles::fg(styles::text_dim())
-            };
-            let _ = children.next();
-            (p, s)
-        } else {
-            (
-                format!("{indent}{bullet}"),
-                match list_type {
-                    ListType::Bullet => styles::fg(styles::cyan()),
-                    ListType::Ordered => styles::fg(styles::blue()),
-                },
-            )
-        }
-    } else {
-        (format!("{indent}{bullet}"), styles::fg(styles::cyan()))
+    let task = children
+        .peek()
+        .and_then(|first| match &first.data.borrow().value {
+            NodeValue::TaskItem(task) => Some(task.symbol.is_some()),
+            _ => None,
+        });
+    let (mark, prefix_style) = match (task, list_type) {
+        (Some(true), _) => ("✓ ", styles::fg(styles::green())),
+        (Some(false), _) => ("○ ", styles::fg(styles::text_dim())),
+        (None, ListType::Bullet) => ("", styles::fg(styles::cyan())),
+        (None, ListType::Ordered) => ("", styles::fg(styles::blue())),
     };
+    if task.is_some() {
+        children.next();
+    }
+    let prefix = format!("{indent}{bullet}{mark}");
 
     let sub_indent = format!("{indent}    ");
     let mut first = true;
@@ -296,16 +283,11 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
         NodeValue::Text(text) => {
             spans.push(Span::styled(text.to_string(), ctx.style()));
         }
-        NodeValue::Code(code) => {
+        // Math is not typeset in a terminal, so it is shown as a code span is.
+        NodeValue::Code(NodeCode { literal, .. }) | NodeValue::Math(NodeMath { literal, .. }) => {
             let mut c = ctx.clone();
             c.code = true;
-            spans.push(Span::styled(format!(" {} ", code.literal), c.style()));
-        }
-        // Not typeset in a terminal, so it is shown as a code span is.
-        NodeValue::Math(math) => {
-            let mut c = ctx.clone();
-            c.code = true;
-            spans.push(Span::styled(format!(" {} ", math.literal), c.style()));
+            spans.push(Span::styled(format!(" {literal} "), c.style()));
         }
         NodeValue::ShortCode(short) => {
             spans.push(Span::styled(short.emoji.clone(), ctx.style()));
@@ -322,11 +304,7 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
             }
         }
         NodeValue::Link(link) => {
-            let mut text_spans = Vec::new();
-            for child in node.children() {
-                collect_inline(child, &mut text_spans, ctx);
-            }
-            let text: String = text_spans.iter().map(|s| s.content.as_ref()).collect();
+            let text = plain_text(node, ctx);
             let link_style = styles::fg(styles::blue()).add_modifier(Modifier::UNDERLINED);
             if text == link.url || text.is_empty() {
                 spans.push(Span::styled(link.url.clone(), link_style));
@@ -339,11 +317,7 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
             }
         }
         NodeValue::Image(_link) => {
-            let mut text_spans = Vec::new();
-            for child in node.children() {
-                collect_inline(child, &mut text_spans, ctx);
-            }
-            let alt: String = text_spans.iter().map(|s| s.content.as_ref()).collect();
+            let alt = plain_text(node, ctx);
             let label = if alt.is_empty() {
                 "image".to_string()
             } else {
@@ -368,6 +342,12 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, spans: &mut Vec<Span<'static>>, ctx
     }
 }
 
+fn plain_text<'a>(node: &'a AstNode<'a>, ctx: &mut InlineCtx) -> String {
+    let mut spans = Vec::new();
+    collect_inline(node, &mut spans, ctx);
+    spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
 fn render_table<'a>(
     node: &'a AstNode<'a>,
     lines: &mut Vec<Line<'static>>,
@@ -384,10 +364,7 @@ fn render_table<'a>(
         ));
         let mut row = Vec::new();
         for cell_node in row_node.children() {
-            let mut spans = Vec::new();
-            collect_inline(cell_node, &mut spans, ctx);
-            let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-            row.push(text);
+            row.push(plain_text(cell_node, ctx));
         }
         rows.push(row);
     }
