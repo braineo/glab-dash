@@ -123,10 +123,10 @@ async fn deduplicates_across_namespaces() {
         .await
         .unwrap();
 
-    assert_eq!(
-        issues.iter().map(|i| i.iid.as_str()).collect::<Vec<_>>(),
-        ["1", "2", "3"]
-    );
+    // The two walks run concurrently, so either may get the first page.
+    let mut iids: Vec<_> = issues.iter().map(|i| i.iid.as_str()).collect();
+    iids.sort_unstable();
+    assert_eq!(iids, ["1", "2", "3"]);
 }
 
 #[tokio::test]
