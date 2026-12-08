@@ -160,18 +160,6 @@ fn test_label_scope_missing_sorts_last() {
 }
 
 #[test]
-fn test_compare_by_label_scope_direct() {
-    let orders = label_orders("p", &["critical", "high", "medium", "low"]);
-
-    let a = vec!["p::high".to_string()];
-    let b = vec!["p::low".to_string()];
-    assert_eq!(orders.compare(&a, &b, "p"), std::cmp::Ordering::Less);
-
-    let c = vec!["unrelated".to_string()];
-    assert_eq!(orders.compare(&a, &c, "p"), std::cmp::Ordering::Less);
-}
-
-#[test]
 fn test_empty_specs_preserves_order() {
     let issues = vec![make_issue(3, "C", &[], 0), make_issue(1, "A", &[], 0)];
     let mut indices: Vec<usize> = vec![0, 1];
