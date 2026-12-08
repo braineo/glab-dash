@@ -126,9 +126,9 @@ impl App {
             let ua = updated_after.as_deref();
             let t0 = std::time::Instant::now();
             let (tracking, assigned, external) = tokio::join!(
-                client.list_namespace_issues(&tracking_projects, None, ua),
-                client.list_assigned_issues(&members, None, ua),
-                client.list_namespace_issues(&external_projects, None, ua),
+                client.list_namespace_issues(&tracking_projects, ua),
+                client.list_assigned_issues(&members, ua),
+                client.list_namespace_issues(&external_projects, ua),
             );
             let join_ms = t0.elapsed().as_millis(); // all three legs, not each
             for (op, res) in [

@@ -117,8 +117,7 @@ impl Config {
         }
     }
 
-    /// For what needs a single project: statuses, the debug dump.
-    pub fn primary_tracking_project(&self) -> &str {
+    fn primary_tracking_project(&self) -> &str {
         self.teams
             .first()
             .and_then(|t| t.tracking_projects.first())

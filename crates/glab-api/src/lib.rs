@@ -14,5 +14,4 @@ pub mod related;
 pub mod wire;
 
 pub use client::GitLabClient;
-pub use issues::IssueState;
 pub use merge_requests::MrState;

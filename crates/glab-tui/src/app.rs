@@ -478,7 +478,7 @@ impl App {
         quit
     }
 
-    pub fn refilter_issues(&mut self) {
+    fn refilter_issues(&mut self) {
         let me = self.ctx.config.me.clone();
         self.ui.views.issue_list.apply_filters(
             &self.data.team_issues,

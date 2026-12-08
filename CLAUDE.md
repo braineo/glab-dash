@@ -8,7 +8,6 @@ Ultra-fast TUI for managing GitLab issues and merge requests across teams.
 cargo build --workspace          # dev build
 cargo build --release            # release build
 cargo run                        # run the TUI (requires config)
-cargo run -- debug               # exercise fetch paths; output goes to the log file
 cargo test --workspace           # run all tests
 cargo fmt --all                  # format code
 cargo clippy --workspace         # lint
