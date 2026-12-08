@@ -140,7 +140,7 @@ impl App {
                 mut autocomplete,
                 target,
             } => {
-                let steered = autocomplete.active
+                let steered = autocomplete.is_active()
                     && match key.code {
                         KeyCode::Tab => {
                             if let Some(item) = autocomplete.selected_item().cloned() {
