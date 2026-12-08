@@ -576,10 +576,10 @@ mod tests {
         match action {
             LabelEditorAction::Confirmed(labels) => {
                 assert!(
-                    labels.contains(&"B".to_string()),
+                    labels.iter().any(|l| l == "B"),
                     "B should still be confirmed"
                 );
-                assert!(!labels.contains(&"A".to_string()), "A should be deselected");
+                assert!(!labels.iter().any(|l| l == "A"), "A should be deselected");
             }
             _ => panic!("Expected Confirmed"),
         }
@@ -662,9 +662,9 @@ mod tests {
         let action = state.handle_key(&key(KeyCode::Enter));
         match action {
             LabelEditorAction::Confirmed(labels) => {
-                assert!(labels.contains(&"Alpha".to_string()));
-                assert!(labels.contains(&"Beta".to_string()));
-                assert!(!labels.contains(&"Gamma".to_string()));
+                assert!(labels.iter().any(|l| l == "Alpha"));
+                assert!(labels.iter().any(|l| l == "Beta"));
+                assert!(!labels.iter().any(|l| l == "Gamma"));
             }
             _ => panic!("Expected Confirmed"),
         }

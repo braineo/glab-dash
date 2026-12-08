@@ -111,10 +111,7 @@ mod tests {
             "expected bat's collection, got {names:?}"
         );
         for dropped in ["ansi", "base16", "base16-256"] {
-            assert!(
-                !names.contains(&dropped.to_string()),
-                "{dropped} slipped in"
-            );
+            assert!(!names.iter().any(|n| n == dropped), "{dropped} slipped in");
             assert!(theme(dropped).is_none());
         }
         assert!(names.iter().all(|n| theme(n).is_some()));

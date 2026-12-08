@@ -915,7 +915,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = theme_names();
-        assert!(names.contains(&DEFAULT_THEME.to_string()));
+        assert!(names.iter().any(|n| n == DEFAULT_THEME));
         assert!(names.iter().all(|n| set_theme(n)));
         let _ = set_theme(DEFAULT_THEME);
     }

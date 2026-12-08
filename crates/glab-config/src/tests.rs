@@ -81,9 +81,9 @@ tracking_projects = ["org/repo"]
 "#;
     let config: Config = toml::from_str(toml_str).unwrap();
     let members = config.team_members(0);
-    assert!(members.contains(&"alice".to_string()));
-    assert!(members.contains(&"bob".to_string()));
-    assert!(members.contains(&"binbin".to_string()));
+    assert!(members.iter().any(|m| m == "alice"));
+    assert!(members.iter().any(|m| m == "bob"));
+    assert!(members.iter().any(|m| m == "binbin"));
 }
 
 #[test]
