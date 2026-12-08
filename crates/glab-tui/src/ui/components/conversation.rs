@@ -367,8 +367,11 @@ mod tests {
         }
     }
 
-    fn standalone(id: &str, note: Note) -> Discussion {
-        thread(id, vec![note])
+    fn first_row_of(body: &DetailBody, thread: usize) -> usize {
+        body.rows()
+            .iter()
+            .position(|r| matches!(r, Row::Thread { thread: t, .. } if *t == thread))
+            .expect("the thread has a row")
     }
 
     fn body(conv: &Conversation, description: Option<&str>, width: usize) -> DetailBody {
@@ -403,7 +406,7 @@ mod tests {
     fn reply_addresses_a_lone_comment_rather_than_starting_a_new_thread() {
         let conv = Conversation {
             discussions: vec![
-                standalone("d1", note("alice", "a single comment", false, false)),
+                thread("d1", vec![note("alice", "a single comment", false, false)]),
                 thread("d2", vec![note("bob", "in a thread", false, false)]),
             ],
             ..Conversation::default()
@@ -564,11 +567,7 @@ mod tests {
         body.scroll_into_view(4);
         assert_eq!(body.offset(), body.rows().len() - 4);
 
-        let open = body
-            .rows()
-            .iter()
-            .position(|r| matches!(r, Row::Thread { thread: 0, .. }))
-            .expect("the open thread has a row");
+        let open = first_row_of(&body, 0);
         body.set_cursor(open);
         conv.toggle_fold(&body);
         rebuild(&mut body, &conv, None, 60);
@@ -591,11 +590,7 @@ mod tests {
             body.text()
         );
 
-        let resolved = body
-            .rows()
-            .iter()
-            .position(|r| matches!(r, Row::Thread { thread: 1, .. }))
-            .expect("the resolved thread has a row");
+        let resolved = first_row_of(&body, 1);
         body.set_cursor(resolved);
         conv.toggle_fold(&body);
         rebuild(&mut body, &conv, None, 60);
@@ -605,11 +600,7 @@ mod tests {
             body.text()
         );
 
-        let open = body
-            .rows()
-            .iter()
-            .position(|r| matches!(r, Row::Thread { thread: 0, .. }))
-            .expect("the open thread has a row");
+        let open = first_row_of(&body, 0);
         body.set_cursor(open);
         conv.toggle_fold(&body);
         rebuild(&mut body, &conv, None, 60);
@@ -624,11 +615,7 @@ mod tests {
     fn the_head_row_of_the_cursor_opens_its_thread() {
         let conv = conversation();
         let mut body = body(&conv, None, 60);
-        let first = body
-            .rows()
-            .iter()
-            .position(|r| matches!(r, Row::Thread { thread: 0, .. }))
-            .expect("the thread has rows");
+        let first = first_row_of(&body, 0);
         let last = body
             .rows()
             .iter()
@@ -683,11 +670,7 @@ mod tests {
     fn threads_are_divided_by_a_band_not_a_blank_row() {
         let conv = conversation();
         let body = body(&conv, None, 60);
-        let first_of_second = body
-            .rows()
-            .iter()
-            .position(|r| matches!(r, Row::Thread { thread: 1, .. }))
-            .expect("the second thread has rows");
+        let first_of_second = first_row_of(&body, 1);
         assert_eq!(
             body.rows()[first_of_second],
             Row::Thread {
