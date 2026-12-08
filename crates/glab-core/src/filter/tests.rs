@@ -82,76 +82,48 @@ fn make_mr(
 #[test]
 fn test_filter_assignee_eq() {
     let issue = make_issue("Test issue", "opened", &["alice"], &[], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::Assignee,
-        op: Op::Eq,
-        value: "alice".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::Assignee, Op::Eq, "alice")];
     assert!(matches_issue(&issue, &conditions, "me"));
 
-    let conditions_miss = vec![FilterCondition {
-        field: Field::Assignee,
-        op: Op::Eq,
-        value: "bob".to_string(),
-    }];
+    let conditions_miss = vec![FilterCondition::new(Field::Assignee, Op::Eq, "bob")];
     assert!(!matches_issue(&issue, &conditions_miss, "me"));
 }
 
 #[test]
 fn test_filter_assignee_none() {
     let issue = make_issue("Unassigned", "opened", &[], &[], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::Assignee,
-        op: Op::Eq,
-        value: "none".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::Assignee, Op::Eq, "none")];
     assert!(matches_issue(&issue, &conditions, "me"));
 }
 
 #[test]
 fn test_filter_state() {
     let issue = make_issue("Closed", "closed", &[], &[], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::State,
-        op: Op::Eq,
-        value: "opened".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::State, Op::Eq, "opened")];
     assert!(!matches_issue(&issue, &conditions, "me"));
 
-    let conditions_neq = vec![FilterCondition {
-        field: Field::State,
-        op: Op::Neq,
-        value: "opened".to_string(),
-    }];
+    let conditions_neq = vec![FilterCondition::new(Field::State, Op::Neq, "opened")];
     assert!(matches_issue(&issue, &conditions_neq, "me"));
 }
 
 #[test]
 fn test_filter_label_contains() {
     let issue = make_issue("Bug", "opened", &["alice"], &["bug", "urgent"], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::Label,
-        op: Op::Contains,
-        value: "bug".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::Label, Op::Contains, "bug")];
     assert!(matches_issue(&issue, &conditions, "me"));
 
-    let not_conditions = vec![FilterCondition {
-        field: Field::Label,
-        op: Op::NotContains,
-        value: "feature".to_string(),
-    }];
+    let not_conditions = vec![FilterCondition::new(
+        Field::Label,
+        Op::NotContains,
+        "feature",
+    )];
     assert!(matches_issue(&issue, &not_conditions, "me"));
 }
 
 #[test]
 fn test_filter_me_variable() {
     let issue = make_issue("My issue", "opened", &["binbin"], &[], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::Assignee,
-        op: Op::Eq,
-        value: "$me".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::Assignee, Op::Eq, "$me")];
     assert!(matches_issue(&issue, &conditions, "binbin"));
     assert!(!matches_issue(&issue, &conditions, "alice"));
 }
@@ -161,35 +133,15 @@ fn test_filter_multiple_conditions() {
     let issue = make_issue("Important bug", "opened", &["alice"], &["bug"], "org/repo");
 
     let conditions = vec![
-        FilterCondition {
-            field: Field::Assignee,
-            op: Op::Eq,
-            value: "alice".to_string(),
-        },
-        FilterCondition {
-            field: Field::Label,
-            op: Op::Contains,
-            value: "bug".to_string(),
-        },
-        FilterCondition {
-            field: Field::State,
-            op: Op::Eq,
-            value: "opened".to_string(),
-        },
+        FilterCondition::new(Field::Assignee, Op::Eq, "alice"),
+        FilterCondition::new(Field::Label, Op::Contains, "bug"),
+        FilterCondition::new(Field::State, Op::Eq, "opened"),
     ];
     assert!(matches_issue(&issue, &conditions, "me"));
 
     let conditions_fail = vec![
-        FilterCondition {
-            field: Field::Assignee,
-            op: Op::Eq,
-            value: "alice".to_string(),
-        },
-        FilterCondition {
-            field: Field::State,
-            op: Op::Eq,
-            value: "closed".to_string(),
-        },
+        FilterCondition::new(Field::Assignee, Op::Eq, "alice"),
+        FilterCondition::new(Field::State, Op::Eq, "closed"),
     ];
     assert!(!matches_issue(&issue, &conditions_fail, "me"));
 }
@@ -197,11 +149,7 @@ fn test_filter_multiple_conditions() {
 #[test]
 fn test_filter_title() {
     let issue = make_issue("Fix authentication bug", "opened", &[], &[], "org/repo");
-    let conditions = vec![FilterCondition {
-        field: Field::Title,
-        op: Op::Contains,
-        value: "auth".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(Field::Title, Op::Contains, "auth")];
     assert!(matches_issue(&issue, &conditions, "me"));
 }
 
@@ -226,11 +174,7 @@ fn test_mr_filter_draft() {
         "org/repo",
     );
 
-    let not_draft = vec![FilterCondition {
-        field: Field::Draft,
-        op: Op::Eq,
-        value: "false".to_string(),
-    }];
+    let not_draft = vec![FilterCondition::new(Field::Draft, Op::Eq, "false")];
     assert!(!matches_mr(&draft_mr, &not_draft, "me"));
     assert!(matches_mr(&ready_mr, &not_draft, "me"));
 }
@@ -247,11 +191,11 @@ fn test_mr_filter_approved_by() {
         "org/repo",
     );
 
-    let approved_by_me = vec![FilterCondition {
-        field: Field::ApprovedBy,
-        op: Op::NotContains,
-        value: "$me".to_string(),
-    }];
+    let approved_by_me = vec![FilterCondition::new(
+        Field::ApprovedBy,
+        Op::NotContains,
+        "$me",
+    )];
     // "me" hasn't approved, so NotContains should be true
     assert!(matches_mr(&mr, &approved_by_me, "me"));
     // charlie has approved
@@ -270,18 +214,10 @@ fn test_mr_filter_reviewer() {
         "org/repo",
     );
 
-    let reviewer_filter = vec![FilterCondition {
-        field: Field::Reviewer,
-        op: Op::Contains,
-        value: "bob".to_string(),
-    }];
+    let reviewer_filter = vec![FilterCondition::new(Field::Reviewer, Op::Contains, "bob")];
     assert!(matches_mr(&mr, &reviewer_filter, "me"));
 
-    let not_reviewer = vec![FilterCondition {
-        field: Field::Reviewer,
-        op: Op::Contains,
-        value: "alice".to_string(),
-    }];
+    let not_reviewer = vec![FilterCondition::new(Field::Reviewer, Op::Contains, "alice")];
     assert!(!matches_mr(&mr, &not_reviewer, "me"));
 }
 
@@ -301,36 +237,24 @@ fn test_field_from_str() {
 
 #[test]
 fn test_condition_display() {
-    let cond = FilterCondition {
-        field: Field::Assignee,
-        op: Op::Eq,
-        value: "alice".to_string(),
-    };
+    let cond = FilterCondition::new(Field::Assignee, Op::Eq, "alice");
     assert_eq!(cond.display(), "assignee=alice");
 
-    let cond2 = FilterCondition {
-        field: Field::Draft,
-        op: Op::Neq,
-        value: "true".to_string(),
-    };
+    let cond2 = FilterCondition::new(Field::Draft, Op::Neq, "true");
     assert_eq!(cond2.display(), "draft!=true");
 }
 
 #[test]
 fn test_filter_project() {
     let issue = make_issue("Bug", "opened", &[], &[], "other/project");
-    let conditions = vec![FilterCondition {
-        field: Field::Project,
-        op: Op::Eq,
-        value: "other/project".to_string(),
-    }];
+    let conditions = vec![FilterCondition::new(
+        Field::Project,
+        Op::Eq,
+        "other/project",
+    )];
     assert!(matches_issue(&issue, &conditions, "me"));
 
-    let wrong_project = vec![FilterCondition {
-        field: Field::Project,
-        op: Op::Eq,
-        value: "org/repo".to_string(),
-    }];
+    let wrong_project = vec![FilterCondition::new(Field::Project, Op::Eq, "org/repo")];
     assert!(!matches_issue(&issue, &wrong_project, "me"));
 }
 
@@ -380,11 +304,11 @@ fn a_team_owns_an_mr_a_member_authored_even_with_no_assignee() {
 fn test_filter_merge_status() {
     let mut mr = make_mr("Ready", "opened", &[], &[], false, &["alice"], "org/repo");
     mr.detailed_merge_status = Some("mergeable".to_string());
-    let mergeable = vec![FilterCondition {
-        field: Field::MergeStatus,
-        op: Op::Eq,
-        value: "mergeable".to_string(),
-    }];
+    let mergeable = vec![FilterCondition::new(
+        Field::MergeStatus,
+        Op::Eq,
+        "mergeable",
+    )];
     assert!(matches_mr(&mr, &mergeable, "me"));
 
     mr.detailed_merge_status = Some("discussions_not_resolved".to_string());

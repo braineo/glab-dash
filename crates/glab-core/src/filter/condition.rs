@@ -76,6 +76,14 @@ pub struct FilterCondition {
 }
 
 impl FilterCondition {
+    pub fn new(field: Field, op: Op, value: &str) -> Self {
+        Self {
+            field,
+            op,
+            value: value.to_string(),
+        }
+    }
+
     pub fn display(&self) -> String {
         format!("{}{}{}", self.field.name(), self.op.symbol(), self.value)
     }
