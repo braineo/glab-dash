@@ -182,6 +182,9 @@ impl GitLabClient {
             let url = resp.url().to_string();
             let body = resp.text().await.unwrap_or_default();
             tracing::warn!(%status, %url, %body, "http ✗");
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(NotFound.into());
+            }
             anyhow::bail!("{status}: {body}");
         }
         resp.json::<T>()
@@ -255,10 +258,20 @@ impl std::fmt::Display for ResponseErrors {
 
 impl std::error::Error for ResponseErrors {}
 
+/// A REST 404.  GitLab answers one for an item that was deleted, moved, or
+/// made invisible to the token alike.
+#[derive(Debug)]
+pub struct NotFound;
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("404 Not Found")
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 /// Reads only — an `attempt` that writes can write twice.
-///
-/// ponytail: retries any transport failure, a permanent 404 included. Classify
-/// the status if a wrong path starts costing a second and a half to fail.
 async fn with_retry<T, Fut: Future<Output = Result<T>>>(
     op: &str,
     attempt: impl Fn() -> Fut,
@@ -268,7 +281,9 @@ async fn with_retry<T, Fut: Future<Output = Result<T>>>(
     loop {
         match attempt().await {
             Ok(value) => return Ok(value),
-            Err(e) if tries >= ATTEMPTS || e.is::<ResponseErrors>() => return Err(e),
+            Err(e) if tries >= ATTEMPTS || e.is::<ResponseErrors>() || e.is::<NotFound>() => {
+                return Err(e);
+            }
             Err(e) => {
                 tracing::warn!(op, tries, error = ?e, ?delay, "retrying");
                 tokio::time::sleep(delay).await;

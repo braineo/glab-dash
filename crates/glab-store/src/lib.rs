@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
+use glab_core::domain::{
+    Issue, Item, ItemKind, ItemRef, Iteration, MergeRequest, ProjectLabel, WorkItemStatus,
+};
 
 const SCHEMA_VERSION: u32 = 5;
 
@@ -175,6 +177,18 @@ impl Db {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_item(&self, item: &ItemRef) -> Result<()> {
+        let table = match item.kind {
+            ItemKind::Issue => "issues",
+            ItemKind::MergeRequest => "merge_requests",
+        };
+        self.conn.execute(
+            &format!("DELETE FROM {table} WHERE project_path = ?1 AND iid = ?2"),
+            params![item.project, item.iid],
+        )?;
         Ok(())
     }
 
@@ -373,6 +387,22 @@ mod tests {
 
         let all = db.load_mrs().unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn delete_item_drops_only_that_kind_and_iid() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_issues(&[make_issue(1, "opened"), make_issue(2, "opened")])
+            .unwrap();
+        db.upsert_mrs(&[make_mr(1, "opened")]).unwrap();
+
+        db.delete_item(&ItemRef::issue("test/project", "1"))
+            .unwrap();
+
+        let issues = db.load_issues().unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].iid, "2");
+        assert_eq!(db.load_mrs().unwrap().len(), 1);
     }
 
     #[test]

@@ -394,11 +394,13 @@ impl App {
 
     pub(super) fn fetch_notes(&self, item: ItemRef) {
         self.ctx.spawn(|client| async move {
-            AsyncMsg::DiscussionsLoaded(
-                client
-                    .list_discussions(item.kind, &item.project, &item.iid)
-                    .await,
-            )
+            let result = client
+                .list_discussions(item.kind, &item.project, &item.iid)
+                .await;
+            match result {
+                Err(e) if e.is::<glab_api::NotFound>() => AsyncMsg::ItemGone(item),
+                result => AsyncMsg::DiscussionsLoaded(result),
+            }
         });
     }
 
