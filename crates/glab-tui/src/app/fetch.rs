@@ -32,20 +32,25 @@ impl App {
         // see `record_fetch_done`.
         self.ui.fetch_pending_at = Some(Self::now_secs());
         self.ui.fetch_legs_left = 2; // issues + MRs
-        if self.ui.last_fetched_at.is_none() {
-            let start = ClosedSync {
-                walk: closed_walks(&self.ctx.config).into_iter().next(),
-                updated_at: None,
-            };
-            let _ = self.ctx.db.set_kv(CLOSED_SYNC, &start);
-            self.fetch_closed_issues(&start);
-        } else if self
+        let full = self.ui.last_fetched_at.is_none();
+        let idle = self
             .ui
             .closed_fetch
             .as_ref()
-            .is_none_or(tokio::task::JoinHandle::is_finished)
-            && let Ok(Some(sync)) = self.ctx.db.get_kv::<ClosedSync>(CLOSED_SYNC)
-        {
+            .is_none_or(tokio::task::JoinHandle::is_finished);
+        if full || idle {
+            // No record at all: the cache was filled before the walk existed.
+            let stored = (!full)
+                .then(|| self.ctx.db.get_kv::<ClosedSync>(CLOSED_SYNC).ok().flatten())
+                .flatten();
+            let sync = stored.unwrap_or_else(|| {
+                let start = ClosedSync {
+                    walk: closed_walks(&self.ctx.config).into_iter().next(),
+                    updated_at: None,
+                };
+                let _ = self.ctx.db.set_kv(CLOSED_SYNC, &start);
+                start
+            });
             self.fetch_closed_issues(&sync);
         }
         self.ui.fetch_tasks = vec![
