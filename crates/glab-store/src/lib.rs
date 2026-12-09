@@ -231,11 +231,8 @@ impl Db {
         self.load("SELECT data FROM issues", [])
     }
 
-    pub fn load_mrs(&self, state: Option<&str>) -> Result<Vec<MergeRequest>> {
-        self.load(
-            "SELECT data FROM merge_requests WHERE ?1 IS NULL OR state = ?1",
-            params![state],
-        )
+    pub fn load_mrs(&self) -> Result<Vec<MergeRequest>> {
+        self.load("SELECT data FROM merge_requests", [])
     }
 
     pub fn load_labels(&self) -> Result<Vec<ProjectLabel>> {
@@ -363,7 +360,7 @@ mod tests {
             )
             .unwrap();
 
-        let mrs = db.load_mrs(Some("opened")).unwrap();
+        let mrs = db.load_mrs().unwrap();
         assert_eq!(mrs.len(), 1);
         assert_eq!(mrs[0].id, "1");
     }
@@ -374,11 +371,8 @@ mod tests {
         let mrs = vec![make_mr(1, "opened"), make_mr(2, "merged")];
         db.upsert_mrs(&mrs).unwrap();
 
-        let all = db.load_mrs(None).unwrap();
+        let all = db.load_mrs().unwrap();
         assert_eq!(all.len(), 2);
-
-        let opened = db.load_mrs(Some("opened")).unwrap();
-        assert_eq!(opened.len(), 1);
     }
 
     #[test]

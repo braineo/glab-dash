@@ -12,6 +12,7 @@ use glab_core::domain::{Item, MergeRequest};
 use glab_core::filter::matches_mr;
 use glab_core::sort;
 use glab_core::sort::label_order::LabelOrders;
+use glab_core::team::Scope;
 
 #[derive(Default)]
 pub struct MrListState {
@@ -29,12 +30,18 @@ impl MrListState {
         list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
-    pub fn apply_filters(&mut self, mrs: &[MergeRequest], me: &str, label_orders: &LabelOrders) {
+    pub fn apply_filters(
+        &mut self,
+        mrs: &[MergeRequest],
+        scope: Scope,
+        label_orders: &LabelOrders,
+    ) {
         let anchor = self.list.anchor(mrs);
         self.list.indices = mrs
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches_mr(item, &self.filter.conditions, me))
+            .filter(|(_, item)| scope.owns_mr(item))
+            .filter(|(_, item)| matches_mr(item, &self.filter.conditions, scope.me))
             .filter(|(_, item)| {
                 let mut haystack = item.title.to_lowercase();
                 if let Some(a) = &item.author {

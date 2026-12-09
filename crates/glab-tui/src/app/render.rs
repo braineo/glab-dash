@@ -46,7 +46,7 @@ impl App {
                     &self.ctx.config,
                     self.ui.active_team,
                     &self.data.issues,
-                    &self.data.team_mrs,
+                    &self.data.mrs,
                     self.ui.loading,
                     &mut self.ui.views.board,
                     current_iter,
@@ -81,7 +81,7 @@ impl App {
                     frame,
                     chunks[1],
                     &mut self.ui.views.mr_list,
-                    &self.data.team_mrs,
+                    &self.data.mrs,
                     &ctx,
                 );
             }
@@ -133,9 +133,12 @@ impl App {
                 .sum(),
             _ => {
                 let scope = self.ctx.config.scope(self.ui.active_team);
-                let open = self.data.issues.iter();
-                open.filter(|i| i.is_open() && scope.owns_issue(i)).count()
-                    + self.data.team_mrs.len()
+                let issues = self.data.issues.iter();
+                let mrs = self.data.mrs.iter();
+                issues
+                    .filter(|i| i.is_open() && scope.owns_issue(i))
+                    .count()
+                    + mrs.filter(|m| m.is_open() && scope.owns_mr(m)).count()
             }
         };
         // The same chain help reads, so a hint names the action the key fires.

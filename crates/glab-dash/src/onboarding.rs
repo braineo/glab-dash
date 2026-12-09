@@ -222,6 +222,7 @@ pub fn default_filter_presets() -> Vec<FilterPreset> {
                 FilterCondition::new(Field::Reviewer, Op::Contains, "$me"),
                 FilterCondition::new(Field::Draft, Op::Eq, "false"),
                 FilterCondition::new(Field::ApprovedBy, Op::NotContains, "$me"),
+                FilterCondition::new(Field::State, Op::Eq, "opened"),
             ],
         ),
         preset(

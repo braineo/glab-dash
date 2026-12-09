@@ -1,5 +1,5 @@
+use glab_core::domain::Iteration;
 use glab_core::domain::{ItemKind, ItemRef, Relation};
-use glab_core::domain::{Iteration, MergeRequest};
 
 /// A `Ref` is a typed reference: resolved when the command runs, and not
 /// re-read afterwards, since it is not in the store.
@@ -20,8 +20,8 @@ pub enum GidOrRef {
 pub enum Cmd {
     /// Ids, written from `data.issues` as it stands when the command runs.
     PersistIssues(Vec<String>),
-    PersistMrs,
-    PersistMrsFull(Vec<MergeRequest>),
+    /// Ids, written from `data.mrs` as it stands when the command runs.
+    PersistMrs(Vec<String>),
     PersistLabels,
     PersistIterations,
     PersistStatuses {

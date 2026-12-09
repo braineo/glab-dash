@@ -141,7 +141,8 @@ fn confirm(
                 app.data.mrs[pos].state = state.to_string();
                 app.data.mrs[pos].updated_at = chrono::Utc::now();
                 app.ui.dirty.mrs = true;
-                app.ui.pending_cmds.push(Cmd::PersistMrs);
+                let id = app.data.mrs[pos].id.clone();
+                app.ui.pending_cmds.push(Cmd::PersistMrs(vec![id]));
             }
             app.ui.pending_cmds.push(cmd(project, iid));
         })),

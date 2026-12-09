@@ -19,6 +19,18 @@ impl App {
         let _ = self.ctx.db.upsert_issues(&changed);
     }
 
+    pub(super) fn persist_mrs(&self, ids: Vec<String>) {
+        let ids: std::collections::HashSet<String> = ids.into_iter().collect();
+        let changed: Vec<_> = self
+            .data
+            .mrs
+            .iter()
+            .filter(|m| ids.contains(&m.id))
+            .cloned()
+            .collect();
+        let _ = self.ctx.db.upsert_mrs(&changed);
+    }
+
     pub(super) fn execute_pending_cmds(&mut self) {
         let cmds = std::mem::take(&mut self.ui.pending_cmds);
         for cmd in cmds {
@@ -29,12 +41,7 @@ impl App {
     fn execute_cmd(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::PersistIssues(ids) => self.persist_issues(ids),
-            Cmd::PersistMrs => {
-                let _ = self.ctx.db.upsert_mrs(&self.data.mrs);
-            }
-            Cmd::PersistMrsFull(ref mrs) => {
-                let _ = self.ctx.db.upsert_mrs(mrs);
-            }
+            Cmd::PersistMrs(ids) => self.persist_mrs(ids),
             Cmd::PersistLabels => {
                 let _ = self.ctx.db.upsert_labels(&self.data.labels);
             }
@@ -58,7 +65,7 @@ impl App {
                     fuzzy_query: self.ui.views.mr_list.filter.fuzzy_query.clone(),
                 };
                 let _ = self.ctx.db.set_kv("issues_view", &ivs);
-                let _ = self.ctx.db.set_kv("mr_view_state", &mvs);
+                let _ = self.ctx.db.set_kv("mrs_view", &mvs);
 
                 let team = self.active_team().map(|t| t.name.clone());
                 let _ = self.ctx.db.set_kv("active_team", &team);

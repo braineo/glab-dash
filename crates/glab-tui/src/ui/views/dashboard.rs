@@ -341,7 +341,18 @@ pub fn render(
         .iter()
         .filter(|i| i.is_open() && scope.owns_issue(i))
         .collect();
-    render_quick_stats(frame, content_chunks[0], config, active_team, &open, mrs);
+    let open_mrs: Vec<&MergeRequest> = mrs
+        .iter()
+        .filter(|m| m.is_open() && scope.owns_mr(m))
+        .collect();
+    render_quick_stats(
+        frame,
+        content_chunks[0],
+        config,
+        active_team,
+        &open,
+        &open_mrs,
+    );
     render_iteration_health(
         frame,
         content_chunks[1],
@@ -808,7 +819,7 @@ fn render_quick_stats(
     config: &Config,
     active_team: Option<usize>,
     issues: &[&Issue],
-    mrs: &[MergeRequest],
+    mrs: &[&MergeRequest],
 ) {
     let outer = styles::block("Overview");
     let inner = outer.inner(area);
@@ -836,7 +847,7 @@ fn render_stats_summary(
     area: Rect,
     config: &Config,
     issues: &[&Issue],
-    mrs: &[MergeRequest],
+    mrs: &[&MergeRequest],
 ) {
     let tracking_issues = issues
         .iter()
@@ -844,7 +855,7 @@ fn render_stats_summary(
         .count();
     let external_issues = issues.len() - tracking_issues;
     let unassigned_issues = issues.iter().filter(|i| i.assignees.is_empty()).count();
-    let open_mrs = mrs.iter().filter(|m| m.is_open()).count();
+    let open_mrs = mrs.len();
     let draft_mrs = mrs.iter().filter(|m| m.draft).count();
     let my_review_mrs = mrs
         .iter()
@@ -897,7 +908,7 @@ fn render_member_table(
     config: &Config,
     active_team: Option<usize>,
     issues: &[&Issue],
-    mrs: &[MergeRequest],
+    mrs: &[&MergeRequest],
 ) {
     let members = config.members(active_team);
 
