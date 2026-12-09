@@ -190,7 +190,7 @@ impl App {
                                 cursor,
                                 &members,
                                 &self.data.issues,
-                                &self.data.team_mrs,
+                                &self.data.mrs,
                             );
                         }
                     }

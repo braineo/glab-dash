@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use crate::cmd::{Cmd, Dirty};
 use crate::ui::views::Views;
 use crate::ui::views::dashboard;
-use glab_api::GitLabClient;
+use glab_api::{GitLabClient, UserMrRole};
 use glab_config::Config;
 use glab_core::comment_filter::CommentFilter;
 use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
@@ -101,11 +101,20 @@ impl FocusedItem {
 pub enum ClosedWalk {
     Namespace(String),
     Member(String),
+    MrProject(String),
+    MrMember(String, UserMrRole),
 }
 
-/// How far the closed-issue fetch got: the walks before `walk` are done, and
-/// `walk` has stored every closed issue updated up to `updated_at`.  `walk`
-/// is `None` once every walk is done.
+/// What a full refresh leaves out: closed issues, and merge requests in a
+/// state other than open.
+pub enum ClosedPage {
+    Issues(Vec<Issue>),
+    Mrs(Vec<MergeRequest>),
+}
+
+/// How far the closed fetch got: the walks before `walk` are done, and
+/// `walk` has stored everything updated up to `updated_at`.  `walk` is
+/// `None` once every walk is done.
 #[derive(Serialize, Deserialize)]
 pub struct ClosedSync {
     pub walk: Option<ClosedWalk>,
@@ -117,7 +126,7 @@ pub enum AsyncMsg {
     /// `last` is the walk's final page.
     ClosedPage {
         walk: ClosedWalk,
-        page: Result<Vec<Issue>>,
+        page: Result<ClosedPage>,
         last: bool,
     },
     MrsLoaded(Result<Vec<MergeRequest>>, bool),
@@ -177,9 +186,8 @@ pub struct AppData {
     /// Every state, every team: views filter it, nothing copies it.  Only
     /// ever replaced in place or appended to, so views' indices stay valid.
     pub issues: Vec<Issue>,
+    /// As `issues`.
     pub mrs: Vec<MergeRequest>,
-    /// Sliced to the active team by `rescope`.
-    pub team_mrs: Vec<MergeRequest>,
     pub labels: Vec<ProjectLabel>,
     pub label_color_map: crate::ui::styles::LabelColors,
     pub iterations: Vec<Iteration>,
@@ -273,7 +281,6 @@ impl App {
             data: AppData {
                 issues: Vec::new(),
                 mrs: Vec::new(),
-                team_mrs: Vec::new(),
                 labels: Vec::new(),
                 label_color_map: std::collections::HashMap::new(),
                 iterations: Vec::new(),
@@ -309,7 +316,7 @@ impl App {
 
     pub fn load_from_db(&mut self) {
         self.data.issues = self.ctx.db.load_issues().unwrap_or_default();
-        self.data.mrs = self.ctx.db.load_mrs(Some("opened")).unwrap_or_default();
+        self.data.mrs = self.ctx.db.load_mrs().unwrap_or_default();
         self.data.labels = self.ctx.db.load_labels().unwrap_or_default();
         self.data.work_item_statuses = self.ctx.db.load_work_item_statuses().unwrap_or_default();
 
@@ -329,32 +336,14 @@ impl App {
             self.ui.active_team = self.ctx.config.teams.iter().position(|t| t.name == name);
         }
 
-        let vs = if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>("issues_view") {
-            vs
-        } else {
-            // Saved, under the old key, when the list held open issues only
-            // without a condition saying so.
-            let mut vs: ViewState = self
-                .ctx
-                .db
-                .get_kv("issue_view_state")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if !vs.conditions.iter().any(|c| c.field == Field::State) {
-                vs.conditions
-                    .push(FilterCondition::new(Field::State, Op::Eq, "opened"));
-            }
-            vs
-        };
+        let vs = self.load_view_state("issues_view", "issue_view_state");
         self.ui.views.issue_list.filter.conditions = vs.conditions;
         self.ui.views.issue_list.filter.sort_specs = vs.sort_specs;
         self.ui.views.issue_list.filter.fuzzy_query = vs.fuzzy_query;
-        if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>("mr_view_state") {
-            self.ui.views.mr_list.filter.conditions = vs.conditions;
-            self.ui.views.mr_list.filter.sort_specs = vs.sort_specs;
-            self.ui.views.mr_list.filter.fuzzy_query = vs.fuzzy_query;
-        }
+        let vs = self.load_view_state("mrs_view", "mr_view_state");
+        self.ui.views.mr_list.filter.conditions = vs.conditions;
+        self.ui.views.mr_list.filter.sort_specs = vs.sort_specs;
+        self.ui.views.mr_list.filter.fuzzy_query = vs.fuzzy_query;
 
         // Before the health data, which classifies against them.
         self.data.iterations = self.ctx.db.load_iterations().unwrap_or_default();
@@ -367,7 +356,6 @@ impl App {
             self.data.unplanned_work_state = FetchState::Done;
         }
 
-        self.rescope(true);
         self.rebuild_label_color_map();
         self.refilter_issues();
         self.refilter_mrs();
@@ -392,7 +380,7 @@ impl App {
         };
         let mr = match self.ui.view {
             View::MrDetail => self.current_detail_mr(),
-            View::MrList => views.mr_list.selected_mr(&self.data.team_mrs),
+            View::MrList => views.mr_list.selected_mr(&self.data.mrs),
             _ => None,
         };
         self.ui.focused = issue
@@ -409,22 +397,24 @@ impl App {
             });
     }
 
-    /// Issues need no rescoping: their views filter through `Config::scope`.
-    fn rescope(&mut self, mrs: bool) {
-        let team = self
-            .ui
-            .active_team
-            .and_then(|i| self.ctx.config.teams.get(i));
-        let me = &self.ctx.config.me;
-        if mrs {
-            self.data.team_mrs = self
-                .data
-                .mrs
-                .iter()
-                .filter(|m| team.is_none_or(|t| t.owns_mr(m, me)))
-                .cloned()
-                .collect();
+    /// A view saved under `old_key` comes from when the list held open items
+    /// only without a condition saying so.
+    fn load_view_state(&self, key: &str, old_key: &str) -> ViewState {
+        if let Ok(Some(vs)) = self.ctx.db.get_kv::<ViewState>(key) {
+            return vs;
         }
+        let mut vs: ViewState = self
+            .ctx
+            .db
+            .get_kv(old_key)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if !vs.conditions.iter().any(|c| c.field == Field::State) {
+            vs.conditions
+                .push(FilterCondition::new(Field::State, Op::Eq, "opened"));
+        }
+        vs
     }
 
     /// `None` is the "All" view.
@@ -459,7 +449,6 @@ impl App {
         if d.labels {
             self.rebuild_label_color_map();
         }
-        self.rescope(d.mrs);
         if d.issues || d.view_state {
             self.refilter_issues();
         }
@@ -598,10 +587,9 @@ impl App {
     }
 
     fn refilter_mrs(&mut self) {
-        let me = self.ctx.config.me.clone();
         self.ui.views.mr_list.apply_filters(
-            &self.data.team_mrs,
-            &me,
+            &self.data.mrs,
+            self.ctx.config.scope(self.ui.active_team),
             &self.ctx.config.label_sort_orders,
         );
     }
