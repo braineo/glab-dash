@@ -131,6 +131,8 @@ pub enum AsyncMsg {
     },
     MrsLoaded(Result<Vec<MergeRequest>>, bool),
     DiscussionsLoaded(Result<Vec<glab_core::domain::Discussion>>),
+    /// GitLab answered 404 for it.
+    ItemGone(ItemRef),
     RelatedLoaded(Result<Vec<RelatedItem>>, String),
     ActionDone(Result<()>),
     IssueUpdated(Result<Issue>),
@@ -183,8 +185,8 @@ impl AppCtx {
 }
 
 pub struct AppData {
-    /// Every state, every team: views filter it, nothing copies it.  Only
-    /// ever replaced in place or appended to, so views' indices stay valid.
+    /// Every state, every team: views filter it, nothing copies it.  Views
+    /// hold indices into it, so a removal must set the matching `dirty` flag.
     pub issues: Vec<Issue>,
     /// As `issues`.
     pub mrs: Vec<MergeRequest>,

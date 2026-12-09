@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::cmd::Cmd;
 use glab_core::domain::RelatedItem;
-use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
+use glab_core::domain::{Issue, Item, ItemKind, ItemRef, MergeRequest, StatusValue};
 
 use super::fetch::{CLOSED_SYNC, closed_walks};
 use super::issue_actions;
@@ -94,6 +94,7 @@ impl App {
                     self.show_error(format!("MRs: {e:#}"));
                 }
             },
+            AsyncMsg::ItemGone(item) => self.drop_item(&item),
             AsyncMsg::DiscussionsLoaded(result) => {
                 self.ui.loading = false;
                 match result {
@@ -370,6 +371,35 @@ impl App {
             }
         }
         changed
+    }
+
+    /// Leaves its detail view if that is where the user is.
+    fn drop_item(&mut self, item: &ItemRef) {
+        let (detail, shown) = match item.kind {
+            ItemKind::Issue => {
+                self.data.issues.retain(|i| i.item_ref() != *item);
+                self.ui.dirty.issues = true;
+                let shown = self.ui.views.issue_detail.item.as_ref();
+                (View::IssueDetail, shown.map(Item::item_ref))
+            }
+            ItemKind::MergeRequest => {
+                self.data.mrs.retain(|m| m.item_ref() != *item);
+                self.ui.dirty.mrs = true;
+                let shown = self.ui.views.mr_detail.item.as_ref();
+                (View::MrDetail, shown.map(Item::item_ref))
+            }
+        };
+        let _ = self.ctx.db.delete_item(item);
+        if self.ui.view == detail && shown.as_ref() == Some(item) {
+            if let Some(prev) = self.ui.view_stack.pop() {
+                self.ui.view = prev;
+            }
+            self.ui.dirty.selection = true;
+        }
+        self.show_error(format!(
+            "{} is gone from GitLab; removed it",
+            item.reference()
+        ));
     }
 
     fn sync_detail_snapshots(&mut self) {
