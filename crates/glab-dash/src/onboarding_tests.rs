@@ -73,7 +73,7 @@ fn test_default_filter_presets() {
         .find(|p| p.name == "Needs my review")
         .unwrap();
     assert_eq!(needs_review.kind, "merge_request");
-    assert_eq!(needs_review.conditions.len(), 3);
+    assert_eq!(needs_review.conditions.len(), 4);
     assert!(
         needs_review
             .conditions

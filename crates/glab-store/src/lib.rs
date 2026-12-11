@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use glab_core::domain::{Issue, Item, Iteration, MergeRequest, ProjectLabel, WorkItemStatus};
+use glab_core::domain::{
+    Issue, Item, ItemKind, ItemRef, Iteration, MergeRequest, ProjectLabel, WorkItemStatus,
+};
 
 const SCHEMA_VERSION: u32 = 5;
 
@@ -178,6 +180,18 @@ impl Db {
         Ok(())
     }
 
+    pub fn delete_item(&self, item: &ItemRef) -> Result<()> {
+        let table = match item.kind {
+            ItemKind::Issue => "issues",
+            ItemKind::MergeRequest => "merge_requests",
+        };
+        self.conn.execute(
+            &format!("DELETE FROM {table} WHERE project_path = ?1 AND iid = ?2"),
+            params![item.project, item.iid],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_labels(&self, labels: &[ProjectLabel]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -231,11 +245,8 @@ impl Db {
         self.load("SELECT data FROM issues", [])
     }
 
-    pub fn load_mrs(&self, state: Option<&str>) -> Result<Vec<MergeRequest>> {
-        self.load(
-            "SELECT data FROM merge_requests WHERE ?1 IS NULL OR state = ?1",
-            params![state],
-        )
+    pub fn load_mrs(&self) -> Result<Vec<MergeRequest>> {
+        self.load("SELECT data FROM merge_requests", [])
     }
 
     pub fn load_labels(&self) -> Result<Vec<ProjectLabel>> {
@@ -363,7 +374,7 @@ mod tests {
             )
             .unwrap();
 
-        let mrs = db.load_mrs(Some("opened")).unwrap();
+        let mrs = db.load_mrs().unwrap();
         assert_eq!(mrs.len(), 1);
         assert_eq!(mrs[0].id, "1");
     }
@@ -374,11 +385,24 @@ mod tests {
         let mrs = vec![make_mr(1, "opened"), make_mr(2, "merged")];
         db.upsert_mrs(&mrs).unwrap();
 
-        let all = db.load_mrs(None).unwrap();
+        let all = db.load_mrs().unwrap();
         assert_eq!(all.len(), 2);
+    }
 
-        let opened = db.load_mrs(Some("opened")).unwrap();
-        assert_eq!(opened.len(), 1);
+    #[test]
+    fn delete_item_drops_only_that_kind_and_iid() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_issues(&[make_issue(1, "opened"), make_issue(2, "opened")])
+            .unwrap();
+        db.upsert_mrs(&[make_mr(1, "opened")]).unwrap();
+
+        db.delete_item(&ItemRef::issue("test/project", "1"))
+            .unwrap();
+
+        let issues = db.load_issues().unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].iid, "2");
+        assert_eq!(db.load_mrs().unwrap().len(), 1);
     }
 
     #[test]

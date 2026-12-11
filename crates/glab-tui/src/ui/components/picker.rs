@@ -1,13 +1,13 @@
-use super::centered_rect;
+use super::{centered_rect, orderless_marks};
 use crossterm::event::{KeyCode, KeyEvent};
 use glab_core::label;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 
-use crate::ui::{keys, styles};
+use crate::ui::{keys, styles, wrap};
 
 pub struct PickerState {
     pub title: String,
@@ -141,7 +141,7 @@ impl PickerState {
     }
 
     fn refilter(&mut self) {
-        self.filtered = super::fuzzy_rank(self.items.iter().map(String::as_str), &self.query);
+        self.filtered = super::orderless_filter(&self.items, &self.subtitles, &self.query);
         if self.filtered.is_empty() && self.free_row().is_none() {
             self.list_state.select(None);
         } else {
@@ -207,32 +207,54 @@ pub fn render(
     ctx: &crate::ui::RenderCtx<'_>,
 ) {
     let label_colors = ctx.label_colors;
-    let popup = centered_rect(50, 60, area);
+    let annotated = !state.subtitles.is_empty();
+    let popup = if annotated {
+        centered_rect(80, 70, area)
+    } else {
+        centered_rect(50, 60, area)
+    };
     frame.render_widget(Clear, popup);
 
     let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(popup);
 
-    let search_block = styles::overlay_block(&state.title);
-    let search_text = if state.query.is_empty() {
-        Span::styled(
+    let count = Line::from(Span::styled(
+        format!(" {}/{} ", state.filtered.len(), state.items.len()),
+        styles::overlay_desc_style(),
+    ))
+    .right_aligned();
+    let search_block = styles::overlay_block(&state.title).title_top(count);
+    let mut search_line = vec![Span::styled("\u{276F} ", styles::bold(styles::cyan()))];
+    if state.query.is_empty() {
+        search_line.push(Span::styled(
             state.free_placeholder,
             styles::overlay_desc_style().add_modifier(Modifier::ITALIC),
-        )
+        ));
     } else {
-        Span::styled(&state.query, styles::overlay_text_style())
-    };
-    let search = Paragraph::new(Line::from(search_text)).block(search_block);
-    frame.render_widget(search, chunks[0]);
+        search_line.push(Span::styled(
+            state.query.as_str(),
+            styles::bold(styles::text_bright()),
+        ));
+        search_line.push(Span::styled("\u{258e}", styles::fg(styles::cyan())));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(search_line)).block(search_block),
+        chunks[0],
+    );
 
+    // Less the borders and the highlight symbol.
+    let inner = usize::from(chunks[1].width).saturating_sub(2 + wrap::width(styles::ICON_SELECTOR));
+    let query = state.query.as_str();
     let free_row = state.free_row().map(|query| {
         ListItem::new(Line::from(vec![
             Span::styled("Use ", styles::overlay_desc_style()),
-            Span::styled(query.to_string(), styles::overlay_text_style()),
+            Span::styled(query.to_string(), styles::bold(styles::cyan())),
         ]))
     });
     let items: Vec<ListItem> = free_row
         .into_iter()
         .chain(state.filtered.iter().map(|&idx| {
+            let item = &state.items[idx];
+            let marks = orderless_marks(query, item, false);
             let mut spans = Vec::new();
             if state.multi_select {
                 let (icon, style) = if state.selected[idx] {
@@ -242,30 +264,26 @@ pub fn render(
                 };
                 spans.push(Span::styled(format!("{icon} "), style));
             }
-            if let Some(color) = label_colors.get(&state.items[idx]) {
-                spans.extend(styles::label_spans(&state.items[idx], Some(color)));
+            if let Some(color) = label_colors.get(item) {
+                spans.extend(styles::label_spans(item, Some(color)));
             } else if state.title == "Set Status" {
-                let name = &state.items[idx];
-                let icon = styles::status_icon(name);
-                let style = styles::status_style(name);
-                spans.push(Span::styled(format!("{icon} "), style));
-                spans.push(Span::styled(name.clone(), style));
-            } else {
+                let style = styles::status_style(item);
                 spans.push(Span::styled(
-                    &state.items[idx],
+                    format!("{} ", styles::status_icon(item)),
+                    style,
+                ));
+                spans.extend(highlighted(item, usize::MAX, style, &marks));
+            } else if let Some(sub) = state.subtitles.get(idx).filter(|s| !s.is_empty()) {
+                spans.extend(annotated_row(item, &marks, sub, query, inner));
+            } else {
+                spans.extend(highlighted(
+                    item,
+                    inner,
                     styles::overlay_text_style(),
+                    &marks,
                 ));
             }
-            let mut lines = vec![Line::from(spans)];
-            if let Some(sub) = state.subtitles.get(idx)
-                && !sub.is_empty()
-            {
-                lines.push(Line::from(Span::styled(
-                    format!("  {sub}"),
-                    styles::overlay_desc_style(),
-                )));
-            }
-            ListItem::new(lines)
+            ListItem::new(Line::from(spans))
         }))
         .collect();
 
@@ -281,6 +299,99 @@ pub fn render(
         .highlight_symbol(styles::ICON_SELECTOR);
 
     frame.render_stateful_widget(list, chunks[1], &mut state.list_state);
+}
+
+/// orderless's match faces, one per component in turn.
+const MATCH_COLORS: [fn() -> Color; 4] =
+    [styles::orange, styles::magenta, styles::green, styles::blue];
+
+/// `text` cut to `width`, each matched char in its component's color.
+pub fn highlighted(
+    text: &str,
+    width: usize,
+    base: Style,
+    marks: &[Option<usize>],
+) -> Vec<Span<'static>> {
+    let shown = wrap::truncate(text, width);
+    // A cut leaves the kept chars a prefix of `text`, then the ellipsis.
+    let kept = if shown == text {
+        marks.len()
+    } else {
+        shown.chars().count().saturating_sub(1)
+    };
+    let style = |mark: Option<usize>| {
+        mark.map_or(base, |i| {
+            // Underlined too: every accent is also some state's color.
+            base.patch(styles::bold(MATCH_COLORS[i % MATCH_COLORS.len()]()))
+                .add_modifier(Modifier::UNDERLINED)
+        })
+    };
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_mark = None;
+    for (i, c) in shown.chars().enumerate() {
+        let mark = marks.get(i).copied().flatten().filter(|_| i < kept);
+        if mark != run_mark && !run.is_empty() {
+            spans.push(Span::styled(std::mem::take(&mut run), style(run_mark)));
+        }
+        run_mark = mark;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(run, style(run_mark)));
+    }
+    spans
+}
+
+/// A `reference  title` row with its `state  @assignees` subtitle pushed to
+/// the right edge, as marginalia lays out an annotation.
+fn annotated_row(
+    item: &str,
+    marks: &[Option<usize>],
+    subtitle: &str,
+    query: &str,
+    width: usize,
+) -> Vec<Span<'static>> {
+    const GAP: usize = 2;
+    let sub_marks = orderless_marks(query, subtitle, true);
+    let (state, who) = subtitle.split_once("  ").unwrap_or((subtitle, ""));
+    let state_chars = state.chars().count() + GAP;
+    let state_style = match state {
+        "opened" | "closed" | "merged" | "locked" => styles::state_style(state),
+        _ => styles::status_style(state),
+    };
+    let ann_width = wrap::width(subtitle).min(width / 3);
+    let mut annotation = highlighted(state, ann_width, state_style, &sub_marks);
+    let who_width = ann_width.saturating_sub(wrap::width(state) + GAP);
+    if !who.is_empty() && who_width > 0 {
+        annotation.push(Span::raw(" ".repeat(GAP)));
+        annotation.extend(highlighted(
+            who,
+            who_width,
+            styles::overlay_desc_style(),
+            sub_marks.get(state_chars..).unwrap_or_default(),
+        ));
+    }
+
+    let label_width = width.saturating_sub(ann_width + GAP);
+    let (reference, title) = item.split_once("  ").unwrap_or((item, ""));
+    let ref_chars = reference.chars().count() + GAP;
+    let mut spans = highlighted(reference, label_width, styles::fg(styles::cyan()), marks);
+    let title_width = label_width.saturating_sub(wrap::width(reference) + GAP);
+    if !title.is_empty() && title_width > 0 {
+        spans.push(Span::raw(" ".repeat(GAP)));
+        spans.extend(highlighted(
+            title,
+            title_width,
+            styles::overlay_text_style(),
+            marks.get(ref_chars..).unwrap_or_default(),
+        ));
+    }
+
+    let used: usize = spans.iter().chain(&annotation).map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    spans.extend(annotation);
+    spans
 }
 
 #[cfg(test)]

@@ -5,10 +5,12 @@ use ratatui::widgets::{Block, BorderType, Borders, TableState};
 
 use crate::cmd::{Cmd, Effects, EventResult};
 use crate::keybindings::KeyAction;
+use crate::ui::components::picker::highlighted;
+use crate::ui::components::{orderless_marks, orderless_matches};
 use crate::ui::keys;
 use crate::ui::styles;
-use glab_core::domain::Issue;
 use glab_core::domain::Item;
+use glab_core::domain::{Issue, MergeRequest};
 use glab_core::filter::FilterCondition;
 use glab_core::sort::SortSpec;
 use glab_core::sort::{self, label_order::LabelOrders};
@@ -147,22 +149,56 @@ pub fn settle_issues(
     label_orders: &LabelOrders,
     anchor: Option<&str>,
 ) {
-    list.indices
-        .retain(|&i| filter.fuzzy_matches(&issue_haystack(&issues[i])));
+    list.indices.retain(|&i| {
+        let item = &issues[i];
+        filter.fuzzy_matches(&item.title, &issue_annotation(item))
+    });
     sort::sort_issues(&mut list.indices, issues, &filter.sort_specs, label_orders);
     list.restore(issues, anchor);
 }
 
-/// What a fuzzy query is matched against.
-pub fn issue_haystack(item: &glab_core::domain::Issue) -> String {
+/// Every column but the title, for the search's `&` components.
+pub fn issue_annotation(item: &Issue) -> String {
+    let state = item.status_name().unwrap_or(&item.state);
+    let author = item.author.iter().map(|a| a.username.as_str());
     let assignees = item.assignees.iter().map(|a| a.username.as_str());
     let labels = item.labels.iter().map(String::as_str);
-    std::iter::once(item.title.as_str())
-        .chain(assignees)
-        .chain(labels)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    [
+        format!("#{}", item.iid).as_str(),
+        item.project_path(),
+        state,
+    ]
+    .into_iter()
+    .chain(author)
+    .chain(assignees)
+    .chain(labels)
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Every column but the title, and the assignees, for the search's `&`
+/// components.
+pub fn mr_annotation(item: &MergeRequest) -> String {
+    let pipeline = item.pipeline_status().unwrap_or("-");
+    let author = item.author.iter().map(|a| a.username.as_str());
+    let people = item.reviewers.iter().chain(&item.assignees);
+    [
+        format!("!{}", item.iid).as_str(),
+        item.project_path(),
+        pipeline,
+    ]
+    .into_iter()
+    .chain(author)
+    .chain(people.map(|a| a.username.as_str()))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// `text` with the chars `query` matched in their component's color;
+/// `annotation` for a column other than the title.
+pub fn marked(text: &str, style: Style, query: &str, annotation: bool) -> Line<'static> {
+    let marks = orderless_marks(query, text, annotation);
+    Line::from(highlighted(text, usize::MAX, style, &marks))
 }
 
 pub fn label_preview<'a>(labels: &'a [String], colors: &styles::LabelColors) -> Vec<Span<'a>> {
@@ -389,16 +425,9 @@ impl UserFilter {
         self.fuzzy_active = true;
     }
 
-    /// Every word in the query must appear in the haystack.
-    pub fn fuzzy_matches(&self, haystack: &str) -> bool {
-        if self.fuzzy_query.is_empty() {
-            return true;
-        }
-        let lower = haystack.to_lowercase();
-        self.fuzzy_query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|word| lower.contains(word))
+    /// orderless over the title, `&` components over `annotation`.
+    pub fn fuzzy_matches(&self, title: &str, annotation: &str) -> bool {
+        orderless_matches(title, annotation, &self.fuzzy_query)
     }
 }
 

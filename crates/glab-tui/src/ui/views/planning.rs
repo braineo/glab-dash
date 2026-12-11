@@ -328,15 +328,18 @@ fn render_column(
             let assignee = item.assignees.first().map_or("-", |u| u.username.as_str());
             let weight = item.weight.map_or_default(|w| format!("{w}w"));
 
-            let title = &item.title;
-
             Row::new(vec![
                 Cell::from(Span::styled(
                     status_icon,
                     styles::status_style(item.status_name().unwrap_or(&item.state)),
                 )),
                 Cell::from(Span::styled(iid, styles::fg(styles::text_dim()))),
-                Cell::from(Span::styled(title.as_str(), styles::fg(styles::text()))),
+                Cell::from(list_model::marked(
+                    &item.title,
+                    styles::fg(styles::text()),
+                    &col.filter.fuzzy_query,
+                    false,
+                )),
                 Cell::from(Span::styled(assignee, styles::fg(styles::cyan()))),
                 Cell::from(Span::styled(weight, styles::fg(styles::yellow()))),
             ])

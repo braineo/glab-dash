@@ -1,6 +1,7 @@
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
@@ -12,6 +13,7 @@ use glab_core::domain::{Item, MergeRequest};
 use glab_core::filter::matches_mr;
 use glab_core::sort;
 use glab_core::sort::label_order::LabelOrders;
+use glab_core::team::Scope;
 
 #[derive(Default)]
 pub struct MrListState {
@@ -29,23 +31,21 @@ impl MrListState {
         list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
-    pub fn apply_filters(&mut self, mrs: &[MergeRequest], me: &str, label_orders: &LabelOrders) {
+    pub fn apply_filters(
+        &mut self,
+        mrs: &[MergeRequest],
+        scope: Scope,
+        label_orders: &LabelOrders,
+    ) {
         let anchor = self.list.anchor(mrs);
         self.list.indices = mrs
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches_mr(item, &self.filter.conditions, me))
+            .filter(|(_, item)| scope.owns_mr(item))
+            .filter(|(_, item)| matches_mr(item, &self.filter.conditions, scope.me))
             .filter(|(_, item)| {
-                let mut haystack = item.title.to_lowercase();
-                if let Some(a) = &item.author {
-                    haystack.push(' ');
-                    haystack.push_str(&a.username.to_lowercase());
-                }
-                for a in &item.assignees {
-                    haystack.push(' ');
-                    haystack.push_str(&a.username.to_lowercase());
-                }
-                self.filter.fuzzy_matches(&haystack)
+                self.filter
+                    .fuzzy_matches(&item.title, &list_model::mr_annotation(item))
             })
             .map(|(i, _)| i)
             .collect();
@@ -98,6 +98,8 @@ pub fn render(
         .list
         .set_limit(table_block.inner(chunks[1]).height.saturating_sub(2));
     let (window, mut table_state) = state.list.window();
+    let query = state.filter.fuzzy_query.as_str();
+    let mark = |text: &str, style| list_model::marked(text, style, query, true);
     let rows: Vec<Row> = window
         .clone()
         .zip(&state.list.indices[window])
@@ -112,11 +114,12 @@ pub fn render(
             let pipeline_status = item.pipeline_status().unwrap_or("-");
             let pipeline_icon = styles::pipeline_icon(pipeline_status);
 
-            let title = if item.draft {
-                format!("{} {}", styles::ICON_DRAFT, item.title)
-            } else {
-                item.title.clone()
-            };
+            let mut title = list_model::marked(&item.title, Style::default(), query, false);
+            if item.draft {
+                title
+                    .spans
+                    .insert(0, Span::raw(format!("{} ", styles::ICON_DRAFT)));
+            }
 
             let reviewers = item
                 .reviewers
@@ -163,19 +166,22 @@ pub fn render(
             let age = list_model::format_age(&item.updated_at, now);
 
             let row = Row::new([
-                Cell::from(Span::styled(
-                    format!("!{}", item.iid),
+                Cell::from(mark(
+                    &format!("!{}", item.iid),
                     styles::fg(styles::text_dim()),
                 )),
-                Cell::from(Span::styled(source_str, styles::source_external_style())),
+                Cell::from(mark(&source_str, styles::source_external_style())),
                 Cell::from(title),
-                Cell::from(Span::styled(author.to_string(), styles::fg(styles::cyan()))),
-                Cell::from(Span::styled(reviewers, styles::fg(styles::magenta()))),
+                Cell::from(mark(author, styles::fg(styles::cyan()))),
+                Cell::from(mark(&reviewers, styles::fg(styles::magenta()))),
                 diff_cell,
-                Cell::from(Span::styled(
-                    format!("{pipeline_icon} {pipeline_status}"),
-                    styles::pipeline_style(pipeline_status),
-                )),
+                Cell::from({
+                    let style = styles::pipeline_style(pipeline_status);
+                    let mut line = mark(pipeline_status, style);
+                    line.spans
+                        .insert(0, Span::styled(format!("{pipeline_icon} "), style));
+                    line
+                }),
                 approval_cell,
                 threads_cell,
                 Cell::from(Span::styled(age, styles::fg(styles::text_dim()))),

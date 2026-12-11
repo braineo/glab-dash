@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use reqwest::Method;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::IntoStaticStr;
 
@@ -45,20 +46,100 @@ pub enum MrState {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserMrRole {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserMrRole {
     Authored,
     Assigned,
     Reviewer,
 }
 
 impl UserMrRole {
+    pub const ALL: [UserMrRole; 3] = [
+        UserMrRole::Authored,
+        UserMrRole::Assigned,
+        UserMrRole::Reviewer,
+    ];
+
     fn field(self) -> &'static str {
         match self {
             UserMrRole::Authored => "authoredMergeRequests",
             UserMrRole::Assigned => "assignedMergeRequests",
             UserMrRole::Reviewer => "reviewRequestedMergeRequests",
         }
+    }
+}
+
+/// One merge request walk: the query and how to ask it for one key's page.
+/// Oldest change first, so the `updated_at` of the last merge request a walk
+/// stored is a point it can resume from.
+struct MrWalk {
+    op: &'static str,
+    query: String,
+    variables: fn(&str, Option<MrState>, Option<&str>, Option<&str>) -> Value,
+}
+
+fn project_walk() -> MrWalk {
+    MrWalk {
+        op: "listProjectMrs",
+        query: document(
+            r"
+            query listProjectMrs($projectPath: ID!, $state: MergeRequestState, $updatedAfter: Time, $after: String, $first: Int) {
+                project(fullPath: $projectPath) {
+                    mergeRequests(
+                        state: $state
+                        updatedAfter: $updatedAfter
+                        after: $after
+                        first: $first
+                        sort: UPDATED_ASC
+                    ) {
+                        nodes { ...MrFields }
+                        pageInfo { hasNextPage endCursor }
+                    }
+                }
+            }
+            ",
+            MR_FIELDS,
+        ),
+        variables: |project, state, updated_after, after| {
+            serde_json::json!({
+                "projectPath": project,
+                "state": state_value(state),
+                "updatedAfter": updated_after,
+                "after": after,
+                "first": PAGE_SIZE,
+            })
+        },
+    }
+}
+
+fn user_walk(role: UserMrRole) -> MrWalk {
+    MrWalk {
+        op: "listUserMrs",
+        query: document(
+            &format!(
+                r"
+                query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
+                    user(username: $username) {{
+                        {field}(state: $state, after: $after, updatedAfter: $updatedAfter, first: $first, sort: UPDATED_ASC) {{
+                            nodes {{ ...MrFields }}
+                            pageInfo {{ hasNextPage endCursor }}
+                        }}
+                    }}
+                }}
+                ",
+                field = role.field(),
+            ),
+            MR_FIELDS,
+        ),
+        variables: |member, state, updated_after, after| {
+            serde_json::json!({
+                "username": member,
+                "state": state_value(state),
+                "after": after,
+                "updatedAfter": updated_after,
+                "first": PAGE_SIZE,
+            })
+        },
     }
 }
 
@@ -69,41 +150,15 @@ impl GitLabClient {
         state: Option<MrState>,
         updated_after: Option<&str>,
     ) -> Result<Vec<MergeRequest>> {
-        let query = document(
-            r"
-            query listProjectMrs($projectPath: ID!, $state: MergeRequestState, $updatedAfter: Time, $after: String, $first: Int) {
-                project(fullPath: $projectPath) {
-                    mergeRequests(
-                        state: $state
-                        updatedAfter: $updatedAfter
-                        after: $after
-                        first: $first
-                        sort: UPDATED_DESC
-                    ) {
-                        nodes { ...MrFields }
-                        pageInfo { hasNextPage endCursor }
-                    }
-                }
-            }
-            ",
-            MR_FIELDS,
-        );
-
+        let walk = project_walk();
         let updated_after = updated_after.map(str::to_string);
+        let variables = walk.variables;
         self.walk_each::<MergeRequest, ProjectMrsQuery>(
-            "listProjectMrs",
-            query,
+            walk.op,
+            walk.query,
             projects,
             |m| &m.id,
-            move |project, after| {
-                serde_json::json!({
-                    "projectPath": project,
-                    "state": state_value(state),
-                    "updatedAfter": updated_after,
-                    "after": after,
-                    "first": PAGE_SIZE,
-                })
-            },
+            move |project, after| variables(project, state, updated_after.as_deref(), after),
         )
         .await
     }
@@ -127,14 +182,7 @@ impl GitLabClient {
         // if GitLab starts answering 429.
         let mut set = tokio::task::JoinSet::new();
         for (idx, member) in members.iter().enumerate() {
-            for (role_idx, role) in [
-                UserMrRole::Authored,
-                UserMrRole::Assigned,
-                UserMrRole::Reviewer,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (role_idx, role) in UserMrRole::ALL.into_iter().enumerate() {
                 let client = self.clone();
                 let member = member.clone();
                 let updated_after = updated_after.map(str::to_string);
@@ -177,33 +225,42 @@ impl GitLabClient {
         state: Option<MrState>,
         updated_after: Option<&str>,
     ) -> Result<Vec<MergeRequest>> {
-        let query = document(
-            &format!(
-                r"
-                query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
-                    user(username: $username) {{
-                        {field}(state: $state, after: $after, updatedAfter: $updatedAfter, first: $first, sort: UPDATED_DESC) {{
-                            nodes {{ ...MrFields }}
-                            pageInfo {{ hasNextPage endCursor }}
-                        }}
-                    }}
-                }}
-                ",
-                field = role.field(),
-            ),
-            MR_FIELDS,
-        );
-
-        self.paginate::<MergeRequest, UserMrsQuery>("listUserMrs", &query, |after| {
-            serde_json::json!({
-                "username": member,
-                "state": state_value(state),
-                "after": after,
-                "updatedAfter": updated_after,
-                "first": PAGE_SIZE,
-            })
+        let walk = user_walk(role);
+        self.paginate::<MergeRequest, UserMrsQuery>(walk.op, &walk.query, |after| {
+            (walk.variables)(member, state, updated_after, after)
         })
         .await
+    }
+
+    /// One page of [`list_project_mrs`](Self::list_project_mrs) for one
+    /// project, and the cursor of the next.
+    pub async fn project_mrs_page(
+        &self,
+        project: &str,
+        state: Option<MrState>,
+        updated_after: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(Vec<MergeRequest>, Option<String>)> {
+        let walk = project_walk();
+        let variables = (walk.variables)(project, state, updated_after, after);
+        self.page::<MergeRequest, ProjectMrsQuery>(walk.op, &walk.query, variables)
+            .await
+    }
+
+    /// One page of one member's merge requests in one role, and the cursor
+    /// of the next.
+    pub async fn user_mrs_page(
+        &self,
+        member: &str,
+        role: UserMrRole,
+        state: Option<MrState>,
+        updated_after: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(Vec<MergeRequest>, Option<String>)> {
+        let walk = user_walk(role);
+        let variables = (walk.variables)(member, state, updated_after, after);
+        self.page::<MergeRequest, UserMrsQuery>(walk.op, &walk.query, variables)
+            .await
     }
 
     pub async fn close_mr(&self, project: &str, iid: &str) -> Result<MergeRequest> {

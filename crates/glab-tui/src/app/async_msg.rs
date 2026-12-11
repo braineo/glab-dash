@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::cmd::Cmd;
 use glab_core::domain::RelatedItem;
-use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
+use glab_core::domain::{Issue, Item, ItemKind, ItemRef, MergeRequest, StatusValue};
 
 use super::fetch::{CLOSED_SYNC, closed_walks};
 use super::issue_actions;
-use super::{App, AsyncMsg, ClosedSync, ClosedWalk, FetchState, View};
+use super::{App, AsyncMsg, ClosedPage, ClosedSync, ClosedWalk, FetchState, View};
 
 impl App {
     pub(super) fn handle_async_msg(&mut self, msg: AsyncMsg) {
@@ -27,17 +27,38 @@ impl App {
                 }
             },
             AsyncMsg::ClosedPage { walk, page, last } => match page {
-                Ok(issues) => {
-                    let reached = issues.last().map(|i| i.updated_at);
-                    let issues = match walk {
-                        // The namespace walks already have these.
-                        ClosedWalk::Member(_) => issues
-                            .into_iter()
-                            .filter(|i| !self.ctx.config.is_tracking_project(i.project_path()))
-                            .collect(),
-                        ClosedWalk::Namespace(_) => issues,
+                Ok(page) => {
+                    // A member walk is instance-wide: the project walks
+                    // already have what lies in a tracking project.
+                    let config = &self.ctx.config;
+                    let member = matches!(walk, ClosedWalk::Member(_) | ClosedWalk::MrMember(..));
+                    let untracked = |path: &str| !member || !config.is_tracking_project(path);
+                    // Items before progress: a quit in between fetches the
+                    // page again rather than skipping it.
+                    let reached = match page {
+                        ClosedPage::Issues(issues) => {
+                            let reached = issues.last().map(|i| i.updated_at);
+                            let issues = issues
+                                .into_iter()
+                                .filter(|i| untracked(i.project_path()))
+                                .collect();
+                            let changed = self.merge_issues(issues);
+                            self.persist_issues(changed);
+                            self.ui.dirty.issues = true;
+                            reached
+                        }
+                        ClosedPage::Mrs(mrs) => {
+                            let reached = mrs.last().map(|m| m.updated_at);
+                            let mrs = mrs
+                                .into_iter()
+                                .filter(|m| untracked(m.project_path()))
+                                .collect();
+                            let changed = self.merge_mrs(mrs, true);
+                            self.persist_mrs(changed);
+                            self.ui.dirty.mrs = true;
+                            reached
+                        }
                     };
-                    let changed = self.merge_issues(issues);
                     let sync = if last {
                         let walks = closed_walks(&self.ctx.config);
                         let next = walks.iter().skip_while(|w| **w != walk).nth(1);
@@ -51,30 +72,19 @@ impl App {
                             updated_at: reached,
                         }
                     };
-                    // Issues before progress: a quit in between fetches the
-                    // page again rather than skipping it.
-                    self.persist_issues(changed);
                     let _ = self.ctx.db.set_kv(CLOSED_SYNC, &sync);
                     self.ui.closed_sync = sync.walk.is_some().then_some(sync);
-                    self.ui.dirty.issues = true;
                 }
                 Err(e) => {
                     self.ui.closed_sync = None;
-                    self.show_error(format!("Closed issues: {e:#}"));
+                    self.show_error(format!("Closed items: {e:#}"));
                 }
             },
             AsyncMsg::MrsLoaded(result, incremental) => match result {
                 Ok(mrs) => {
-                    let fetched: HashSet<String> = mrs.iter().map(|m| m.id.clone()).collect();
-                    self.merge_mrs(mrs, incremental);
-                    // As for issues above.
-                    let mut snapshot = self.data.mrs.clone();
-                    if incremental {
-                        snapshot.retain(|m| fetched.contains(&m.id));
-                    }
-                    self.ui.pending_cmds.push(Cmd::PersistMrsFull(snapshot));
+                    let changed = self.merge_mrs(mrs, incremental);
+                    self.ui.pending_cmds.push(Cmd::PersistMrs(changed));
                     self.sync_detail_snapshots();
-                    self.data.mrs.retain(MergeRequest::is_open);
                     self.record_fetch_done();
                     self.ui.error = None;
                     self.ui.dirty.mrs = true;
@@ -84,6 +94,7 @@ impl App {
                     self.show_error(format!("MRs: {e:#}"));
                 }
             },
+            AsyncMsg::ItemGone(item) => self.drop_item(&item),
             AsyncMsg::DiscussionsLoaded(result) => {
                 self.ui.loading = false;
                 match result {
@@ -151,6 +162,9 @@ impl App {
                 self.ui.loading = false;
                 match result {
                     Ok(mr) => {
+                        self.ui
+                            .pending_cmds
+                            .push(Cmd::PersistMrs(vec![mr.id.clone()]));
                         if let Some(pos) =
                             self.data.mrs.iter().position(|e| {
                                 e.iid == mr.iid && e.project_path() == mr.project_path()
@@ -160,7 +174,6 @@ impl App {
                         }
                         self.ui.error = None;
                         self.ui.dirty.mrs = true;
-                        self.ui.pending_cmds.push(Cmd::PersistMrs);
                     }
                     Err(e) => self.show_error(format!("{e:#}")),
                 }
@@ -319,50 +332,74 @@ impl App {
         changed
     }
 
-    /// Compares at second precision: GraphQL truncates sub-second timestamps.
-    fn merge_mrs(&mut self, mrs: Vec<MergeRequest>, incremental: bool) {
-        if incremental {
-            for item in mrs {
-                if let Some(pos) = self.data.mrs.iter().position(|m| m.id == item.id) {
-                    let old_secs = self.data.mrs[pos].updated_at.timestamp();
-                    let new_secs = item.updated_at.timestamp();
-                    if old_secs <= new_secs {
-                        self.data.mrs[pos] = item;
-                    }
-                } else {
+    /// As [`merge_issues`](Self::merge_issues), comparing at second
+    /// precision: GraphQL truncates sub-second timestamps.
+    fn merge_mrs(&mut self, fetched: Vec<MergeRequest>, incremental: bool) -> Vec<String> {
+        let mut changed = Vec::new();
+        if !incremental {
+            // A full walk lists open merge requests only, so a cached open one
+            // it did not return is no longer open.  Closed stands in until the
+            // background walk brings the real state, merged or closed.
+            let returned: HashSet<&String> = fetched.iter().map(|m| &m.id).collect();
+            for mr in &mut self.data.mrs {
+                if mr.is_open() && !returned.contains(&mr.id) {
+                    mr.state = "closed".to_string();
+                    changed.push(mr.id.clone());
+                }
+            }
+        }
+        let mut pos: HashMap<String, usize> = self
+            .data
+            .mrs
+            .iter()
+            .enumerate()
+            .map(|(i, mr)| (mr.id.clone(), i))
+            .collect();
+        for item in fetched {
+            match pos.get(&item.id) {
+                Some(&i)
+                    if self.data.mrs[i].updated_at.timestamp() > item.updated_at.timestamp() => {}
+                Some(&i) => {
+                    changed.push(item.id.clone());
+                    self.data.mrs[i] = item;
+                }
+                None => {
+                    changed.push(item.id.clone());
+                    pos.insert(item.id.clone(), self.data.mrs.len());
                     self.data.mrs.push(item);
                 }
             }
-        } else {
-            let mut new_mrs = mrs;
-            // A full walk lists open merge requests only, so a cached open one
-            // it did not return is no longer open.  Carry it over as closed to
-            // correct the stored row.
-            let returned: std::collections::HashSet<&String> =
-                new_mrs.iter().map(|m| &m.id).collect();
-            let closed: Vec<MergeRequest> = self
-                .data
-                .mrs
-                .iter()
-                .filter(|m| m.is_open() && !returned.contains(&m.id))
-                .map(|m| MergeRequest {
-                    state: "closed".to_string(),
-                    ..m.clone()
-                })
-                .collect();
-            for new_mr in &mut new_mrs {
-                if let Some(pos) = self.data.mrs.iter().position(|m| m.id == new_mr.id) {
-                    let old_mr = &self.data.mrs[pos];
-                    let old_secs = old_mr.updated_at.timestamp();
-                    let new_secs = new_mr.updated_at.timestamp();
-                    if old_secs > new_secs {
-                        *new_mr = old_mr.clone();
-                    }
-                }
-            }
-            new_mrs.extend(closed);
-            self.data.mrs = new_mrs;
         }
+        changed
+    }
+
+    /// Leaves its detail view if that is where the user is.
+    fn drop_item(&mut self, item: &ItemRef) {
+        let (detail, shown) = match item.kind {
+            ItemKind::Issue => {
+                self.data.issues.retain(|i| i.item_ref() != *item);
+                self.ui.dirty.issues = true;
+                let shown = self.ui.views.issue_detail.item.as_ref();
+                (View::IssueDetail, shown.map(Item::item_ref))
+            }
+            ItemKind::MergeRequest => {
+                self.data.mrs.retain(|m| m.item_ref() != *item);
+                self.ui.dirty.mrs = true;
+                let shown = self.ui.views.mr_detail.item.as_ref();
+                (View::MrDetail, shown.map(Item::item_ref))
+            }
+        };
+        let _ = self.ctx.db.delete_item(item);
+        if self.ui.view == detail && shown.as_ref() == Some(item) {
+            if let Some(prev) = self.ui.view_stack.pop() {
+                self.ui.view = prev;
+            }
+            self.ui.dirty.selection = true;
+        }
+        self.show_error(format!(
+            "{} is gone from GitLab; removed it",
+            item.reference()
+        ));
     }
 
     fn sync_detail_snapshots(&mut self) {

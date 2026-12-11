@@ -1,24 +1,50 @@
 use glab_core::domain::Item;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use glab_api::{IssueState, MrState};
+use glab_api::{IssueState, MrState, UserMrRole};
 use glab_config::Config;
 use glab_core::domain::ItemRef;
 
 use crate::cmd::Cmd;
 
-use super::{App, AsyncMsg, ClosedSync, ClosedWalk, FetchState};
+use super::{App, AsyncMsg, ClosedPage, ClosedSync, ClosedWalk, FetchState};
 
-pub(super) const CLOSED_SYNC: &str = "closed_sync";
+pub(super) const CLOSED_SYNC: &str = "closed_items_sync";
+
+/// How far back the merge request walks reach.
+const MR_HISTORY: chrono::Duration = chrono::Duration::days(365);
 
 /// In config order: a stored walk says which ones came before it.
 pub(super) fn closed_walks(config: &Config) -> Vec<ClosedWalk> {
-    let namespaces = config.all_tracking_projects().into_iter();
-    let members = config.all_members().into_iter();
-    namespaces
+    let projects = config.all_tracking_projects();
+    let members = config.all_members();
+    let issue_walks = projects
+        .iter()
+        .cloned()
         .map(ClosedWalk::Namespace)
-        .chain(members.map(ClosedWalk::Member))
-        .collect()
+        .chain(members.iter().cloned().map(ClosedWalk::Member));
+    let mr_walks = projects.iter().cloned().map(ClosedWalk::MrProject).chain(
+        members
+            .iter()
+            .flat_map(|m| UserMrRole::ALL.map(|role| ClosedWalk::MrMember(m.clone(), role))),
+    );
+    issue_walks.chain(mr_walks).collect()
+}
+
+/// Saved under the old key before the walks took merge requests in, a
+/// finished record still has those to do.  `None` when no walk was ever
+/// recorded, which a cache filled before the walks existed has.
+fn stored_closed_sync(config: &Config, db: &glab_store::Db) -> Option<ClosedSync> {
+    if let Ok(Some(sync)) = db.get_kv::<ClosedSync>(CLOSED_SYNC) {
+        return Some(sync);
+    }
+    let mut sync: ClosedSync = db.get_kv("closed_sync").ok().flatten()?;
+    if sync.walk.is_none() {
+        sync.walk = closed_walks(config)
+            .into_iter()
+            .find(|w| matches!(w, ClosedWalk::MrProject(_) | ClosedWalk::MrMember(..)));
+    }
+    Some(sync)
 }
 
 impl App {
@@ -32,21 +58,25 @@ impl App {
         // see `record_fetch_done`.
         self.ui.fetch_pending_at = Some(Self::now_secs());
         self.ui.fetch_legs_left = 2; // issues + MRs
-        if self.ui.last_fetched_at.is_none() {
-            let start = ClosedSync {
-                walk: closed_walks(&self.ctx.config).into_iter().next(),
-                updated_at: None,
-            };
-            let _ = self.ctx.db.set_kv(CLOSED_SYNC, &start);
-            self.fetch_closed_issues(&start);
-        } else if self
+        let full = self.ui.last_fetched_at.is_none();
+        let idle = self
             .ui
             .closed_fetch
             .as_ref()
-            .is_none_or(tokio::task::JoinHandle::is_finished)
-            && let Ok(Some(sync)) = self.ctx.db.get_kv::<ClosedSync>(CLOSED_SYNC)
-        {
-            self.fetch_closed_issues(&sync);
+            .is_none_or(tokio::task::JoinHandle::is_finished);
+        if full || idle {
+            let stored = (!full)
+                .then(|| stored_closed_sync(&self.ctx.config, &self.ctx.db))
+                .flatten();
+            let sync = stored.unwrap_or_else(|| {
+                let start = ClosedSync {
+                    walk: closed_walks(&self.ctx.config).into_iter().next(),
+                    updated_at: None,
+                };
+                let _ = self.ctx.db.set_kv(CLOSED_SYNC, &start);
+                start
+            });
+            self.fetch_closed(&sync);
         }
         self.ui.fetch_tasks = vec![
             self.fetch_issues(),
@@ -61,7 +91,7 @@ impl App {
     /// One walk at a time, one page at a time, so a quit loses at most the
     /// page in flight; the `ClosedPage` handler records progress as each
     /// page is stored.
-    fn fetch_closed_issues(&mut self, sync: &ClosedSync) {
+    fn fetch_closed(&mut self, sync: &ClosedSync) {
         if let Some(task) = self.ui.closed_fetch.take() {
             task.abort();
         }
@@ -83,24 +113,44 @@ impl App {
         self.ui.closed_fetch = Some(tokio::spawn(async move {
             let closed = Some(IssueState::Closed);
             for (i, walk) in walks.into_iter().enumerate().skip(start) {
-                // A second back: issues sharing the last stored timestamp may
+                // A second back: items sharing the last stored timestamp may
                 // not all have made it onto that page.
-                let updated_after = resume
+                let resume_at = resume
                     .filter(|_| i == start)
-                    .map(|at| (at - chrono::Duration::seconds(1)).to_rfc3339());
+                    .map(|at| at - chrono::Duration::seconds(1));
+                let since = match walk {
+                    ClosedWalk::Namespace(_) | ClosedWalk::Member(_) => resume_at,
+                    ClosedWalk::MrProject(_) | ClosedWalk::MrMember(..) => {
+                        resume_at.or_else(|| Some(chrono::Utc::now() - MR_HISTORY))
+                    }
+                };
+                let updated_after = since.map(|at| at.to_rfc3339());
                 let ua = updated_after.as_deref();
                 let mut cursor: Option<String> = None;
                 loop {
                     let after = cursor.as_deref();
+                    let issues = |(v, next)| (ClosedPage::Issues(v), next);
+                    let mrs = |(v, next)| (ClosedPage::Mrs(v), next);
+                    // Merge requests in every state: GraphQL takes one state
+                    // per query, and the open ones are few.
                     let page = match &walk {
-                        ClosedWalk::Namespace(ns) => {
-                            client.namespace_issues_page(ns, closed, ua, after).await
+                        ClosedWalk::Namespace(ns) => client
+                            .namespace_issues_page(ns, closed, ua, after)
+                            .await
+                            .map(issues),
+                        ClosedWalk::Member(m) => client
+                            .assigned_issues_page(m, closed, ua, after)
+                            .await
+                            .map(issues),
+                        ClosedWalk::MrProject(p) => {
+                            client.project_mrs_page(p, None, ua, after).await.map(mrs)
                         }
-                        ClosedWalk::Member(m) => {
-                            client.assigned_issues_page(m, closed, ua, after).await
-                        }
+                        ClosedWalk::MrMember(m, role) => client
+                            .user_mrs_page(m, *role, None, ua, after)
+                            .await
+                            .map(mrs),
                     };
-                    let (issues, next) = match page {
+                    let (items, next) = match page {
                         Ok(page) => page,
                         Err(e) => {
                             let _ = tx.send(AsyncMsg::ClosedPage {
@@ -114,7 +164,7 @@ impl App {
                     let last = next.is_none();
                     let msg = AsyncMsg::ClosedPage {
                         walk: walk.clone(),
-                        page: Ok(issues),
+                        page: Ok(items),
                         last,
                     };
                     if tx.send(msg).is_err() || last {
@@ -204,7 +254,7 @@ impl App {
         let updated_after = self.ui.last_fetched_at.map(Self::updated_after_param);
         let incremental = updated_after.is_some();
         // A full refresh lists open issues only, so the views fill quickly;
-        // `fetch_closed_issues` brings the rest in behind it.
+        // `fetch_closed` brings the rest in behind it.
         let state = if incremental {
             None
         } else {
@@ -344,11 +394,13 @@ impl App {
 
     pub(super) fn fetch_notes(&self, item: ItemRef) {
         self.ctx.spawn(|client| async move {
-            AsyncMsg::DiscussionsLoaded(
-                client
-                    .list_discussions(item.kind, &item.project, &item.iid)
-                    .await,
-            )
+            let result = client
+                .list_discussions(item.kind, &item.project, &item.iid)
+                .await;
+            match result {
+                Err(e) if e.is::<glab_api::NotFound>() => AsyncMsg::ItemGone(item),
+                result => AsyncMsg::DiscussionsLoaded(result),
+            }
         });
     }
 

@@ -13,6 +13,6 @@ pub mod planning;
 pub mod related;
 pub mod wire;
 
-pub use client::GitLabClient;
+pub use client::{GitLabClient, NotFound};
 pub use issues::IssueState;
-pub use merge_requests::MrState;
+pub use merge_requests::{MrState, UserMrRole};
