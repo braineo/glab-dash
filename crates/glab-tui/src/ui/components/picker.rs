@@ -1,5 +1,5 @@
 use super::{centered_rect, orderless_marks};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use glab_core::label;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -25,6 +25,8 @@ pub struct PickerState {
     /// Accepts the typed query as a pick of its own.
     free_input: Option<fn(&str) -> bool>,
     free_placeholder: &'static str,
+    /// Rows the list showed when last drawn.
+    page: usize,
 }
 
 impl PickerState {
@@ -43,6 +45,7 @@ impl PickerState {
             preview_restore: String::new(),
             free_input: None,
             free_placeholder: "Type to filter...",
+            page: 10,
             items,
         };
         if !state.filtered.is_empty() {
@@ -114,7 +117,13 @@ impl PickerState {
             self.move_down();
             return PickerAction::Continue;
         }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
+            KeyCode::PageDown => self.move_by(self.page.cast_signed()),
+            KeyCode::Char('v') if ctrl => self.move_by(self.page.cast_signed()),
+            KeyCode::PageUp => self.move_by(-self.page.cast_signed()),
+            KeyCode::Char('v') if alt => self.move_by(-self.page.cast_signed()),
             KeyCode::Esc => return PickerAction::Cancel,
             KeyCode::Enter => return self.confirm(),
             KeyCode::Char(' ') if self.multi_select => {
@@ -146,6 +155,15 @@ impl PickerState {
             self.list_state.select(None);
         } else {
             self.list_state.select(Some(0));
+        }
+    }
+
+    fn move_by(&mut self, rows: isize) {
+        let len = self.filtered.len() + usize::from(self.free_row().is_some());
+        if let Some(selected) = self.list_state.selected() {
+            let last = len.saturating_sub(1);
+            self.list_state
+                .select(Some(selected.saturating_add_signed(rows).min(last)));
         }
     }
 
@@ -290,7 +308,7 @@ pub fn render(
     let hint = if state.multi_select {
         "Space:toggle  Enter:confirm  Esc:cancel"
     } else {
-        "Enter:select  Esc:cancel"
+        "Enter:select  ^v/M-v:page  Esc:cancel"
     };
     let list_block = styles::overlay_block(hint);
     let list = List::new(items)
@@ -298,6 +316,7 @@ pub fn render(
         .highlight_style(styles::selected_style().add_modifier(Modifier::BOLD))
         .highlight_symbol(styles::ICON_SELECTOR);
 
+    state.page = usize::from(chunks[1].height.saturating_sub(2)).max(1);
     frame.render_stateful_widget(list, chunks[1], &mut state.list_state);
 }
 
@@ -487,5 +506,25 @@ mod tests {
             matches!(state.handle_key(&key(KeyCode::Enter)), PickerAction::Cancel),
             "rejected input picks nothing"
         );
+    }
+
+    #[test]
+    fn ctrl_v_and_alt_v_page_through_the_matches() {
+        use crossterm::event::KeyModifiers;
+        let items = (0..25).map(|i| i.to_string()).collect();
+        let mut state = PickerState::new("Pick", items, false);
+        let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        let alt_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT);
+        state.handle_key(&ctrl_v);
+        assert_eq!(state.current_item_idx(), Some(10));
+        state.handle_key(&ctrl_v);
+        state.handle_key(&ctrl_v);
+        assert_eq!(state.current_item_idx(), Some(24), "stops on the last row");
+        state.handle_key(&alt_v);
+        assert_eq!(state.current_item_idx(), Some(14));
+        state.handle_key(&key(KeyCode::PageUp));
+        state.handle_key(&key(KeyCode::PageUp));
+        assert_eq!(state.current_item_idx(), Some(0), "stops on the first row");
+        assert!(state.query.is_empty(), "a page key types nothing");
     }
 }
