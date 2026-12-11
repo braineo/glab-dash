@@ -118,20 +118,24 @@ fn find(haystack: &str, needle: &str, flex: bool) -> Option<Vec<usize>> {
 /// Indices of the items matching every space-separated component of `query`,
 /// in any order, kept in item order, as Emacs orderless does.
 pub fn orderless_filter(items: &[String], subtitles: &[String], query: &str) -> Vec<usize> {
-    let components: Vec<Component> = components(query).collect();
     (0..items.len())
         .filter(|&i| {
             let subtitle = subtitles.get(i).map_or("", String::as_str);
-            components.iter().all(|c| {
-                // A bare `!` is a component still being typed: it hides nothing.
-                if c.negated && c.needle.is_empty() {
-                    return true;
-                }
-                let haystack = if c.annotation { subtitle } else { &items[i] };
-                find(haystack, c.needle, c.flex).is_some() != c.negated
-            })
+            orderless_matches(&items[i], subtitle, query)
         })
         .collect()
+}
+
+/// Whether `item`, annotated by `subtitle`, matches every component of `query`.
+pub fn orderless_matches(item: &str, subtitle: &str, query: &str) -> bool {
+    components(query).all(|c| {
+        // A bare `!` is a component still being typed: it hides nothing.
+        if c.negated && c.needle.is_empty() {
+            return true;
+        }
+        let haystack = if c.annotation { subtitle } else { item };
+        find(haystack, c.needle, c.flex).is_some() != c.negated
+    })
 }
 
 /// Per char of `text`, the index of the component of `query` that matched

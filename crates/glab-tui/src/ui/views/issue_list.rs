@@ -1,6 +1,7 @@
 use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
@@ -39,7 +40,10 @@ impl IssueListState {
             .enumerate()
             .filter(|(_, item)| scope.owns_issue(item))
             .filter(|(_, item)| matches_issue(item, &self.filter.conditions, scope.me))
-            .filter(|(_, item)| self.filter.fuzzy_matches(&list_model::issue_haystack(item)))
+            .filter(|(_, item)| {
+                self.filter
+                    .fuzzy_matches(&item.title, &list_model::issue_annotation(item))
+            })
             .map(|(i, _)| i)
             .collect();
 
@@ -91,6 +95,8 @@ pub fn render(
         .list
         .set_limit(table_block.inner(chunks[1]).height.saturating_sub(2));
     let (window, mut table_state) = state.list.window();
+    let query = state.filter.fuzzy_query.as_str();
+    let mark = |text: &str, style| list_model::marked(text, style, query, true);
     let rows: Vec<Row> = window
         .clone()
         .zip(&state.list.indices[window])
@@ -123,19 +129,26 @@ pub fn render(
                 styles::state_style(&item.state)
             };
 
+            let mut state_line = mark(&state_text, state_style);
+            state_line
+                .spans
+                .insert(0, Span::styled(format!("{state_icon} "), state_style));
+
             let row = Row::new([
-                Cell::from(Span::styled(
-                    format!("#{}", item.iid),
+                Cell::from(mark(
+                    &format!("#{}", item.iid),
                     styles::fg(styles::text_dim()),
                 )),
-                Cell::from(Span::styled(source, styles::source_external_style())),
-                Cell::from(item.title.clone()),
-                Cell::from(Line::from(Span::styled(
-                    format!("{state_icon} {state_text}"),
-                    state_style,
-                ))),
-                Cell::from(Span::styled(author.to_string(), styles::fg(styles::cyan()))),
-                Cell::from(Span::styled(assignees, styles::fg(styles::magenta()))),
+                Cell::from(mark(&source, styles::source_external_style())),
+                Cell::from(list_model::marked(
+                    &item.title,
+                    Style::default(),
+                    query,
+                    false,
+                )),
+                Cell::from(state_line),
+                Cell::from(mark(author, styles::fg(styles::cyan()))),
+                Cell::from(mark(&assignees, styles::fg(styles::magenta()))),
                 Cell::from(labels),
                 Cell::from(Span::styled(age, styles::fg(styles::text_dim()))),
             ]);

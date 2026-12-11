@@ -306,7 +306,7 @@ const MATCH_COLORS: [fn() -> Color; 4] =
     [styles::orange, styles::magenta, styles::green, styles::blue];
 
 /// `text` cut to `width`, each matched char in its component's color.
-fn highlighted(
+pub fn highlighted(
     text: &str,
     width: usize,
     base: Style,
