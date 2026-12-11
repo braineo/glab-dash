@@ -262,11 +262,13 @@ fn mr_rows(mrs: &[MergeRequest], self_gid: &str) -> Vec<TargetRow> {
     rows(mrs, self_gid, |m| m.state.clone())
 }
 
-/// Leaves out the item itself: nothing relates to itself.
+/// Leaves out the item itself: nothing relates to itself. Open items come
+/// first, each group in the order given.
 fn rows<T: Item>(items: &[T], self_gid: &str, state: impl Fn(&T) -> String) -> Vec<TargetRow> {
+    let mut items: Vec<&T> = items.iter().filter(|i| i.gid() != self_gid).collect();
+    items.sort_by_key(|i| !i.is_open());
     items
-        .iter()
-        .filter(|i| i.gid() != self_gid)
+        .into_iter()
         .map(|i| {
             let assignees: Vec<&str> = i.assignees().iter().map(|a| a.username.as_str()).collect();
             let who = if assignees.is_empty() {
