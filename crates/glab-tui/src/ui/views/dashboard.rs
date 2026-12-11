@@ -499,9 +499,11 @@ fn render_board_column(
 
             Row::new(vec![
                 Cell::from(Span::styled(iid, styles::fg(styles::text_dim()))),
-                Cell::from(Span::styled(
-                    item.title.as_str(),
+                Cell::from(list_model::marked(
+                    &item.title,
                     styles::fg(styles::text()),
+                    &board.filter.fuzzy_query,
+                    false,
                 )),
                 Cell::from(Span::styled(assignee, styles::fg(styles::cyan()))),
             ])
