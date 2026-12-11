@@ -92,43 +92,39 @@ fn test_user_filter_default() {
     assert!(f.sort_specs.is_empty());
 }
 
+fn query(q: &str) -> UserFilter {
+    UserFilter {
+        fuzzy_query: q.to_string(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn test_fuzzy_matches_empty_query() {
-    let f = UserFilter::default();
-    assert!(f.fuzzy_matches("anything"));
+    assert!(UserFilter::default().fuzzy_matches("anything", ""));
 }
 
 #[test]
-fn test_fuzzy_matches_single_word() {
-    let f = UserFilter {
-        fuzzy_query: "bug".to_string(),
-        ..Default::default()
-    };
-
-    assert!(f.fuzzy_matches("fix bug in parser"));
-    assert!(!f.fuzzy_matches("fix issue in parser"));
+fn test_fuzzy_matches_words_in_any_order() {
+    let f = query("bug parser");
+    assert!(f.fuzzy_matches("fix bug in parser", ""));
+    assert!(f.fuzzy_matches("parser has a bug", ""));
+    assert!(!f.fuzzy_matches("fix bug in lexer", ""));
 }
 
 #[test]
-fn test_fuzzy_matches_multiple_words() {
-    let f = UserFilter {
-        fuzzy_query: "bug parser".to_string(),
-        ..Default::default()
-    };
-
-    assert!(f.fuzzy_matches("fix bug in parser"));
-    assert!(f.fuzzy_matches("parser has a bug"));
-    assert!(!f.fuzzy_matches("fix bug in lexer"));
+fn test_fuzzy_matches_smart_case() {
+    assert!(query("bug").fuzzy_matches("Fix Bug in Parser", ""));
+    assert!(!query("BUG").fuzzy_matches("Fix Bug in Parser", ""));
 }
 
 #[test]
-fn test_fuzzy_matches_case_insensitive() {
-    let f = UserFilter {
-        fuzzy_query: "BUG".to_string(),
-        ..Default::default()
-    };
-
-    assert!(f.fuzzy_matches("Fix Bug in Parser"));
+fn test_fuzzy_matches_ampersand_searches_other_columns() {
+    let f = query("&alice parser");
+    assert!(f.fuzzy_matches("fix parser", "#12 alice"));
+    assert!(!f.fuzzy_matches("fix alice parser", "#12 bob"));
+    assert!(!query("alice").fuzzy_matches("fix parser", "#12 alice"));
+    assert!(!query("!&bob").fuzzy_matches("fix parser", "#12 bob"));
 }
 
 #[test]
