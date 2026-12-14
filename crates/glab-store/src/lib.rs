@@ -13,6 +13,8 @@ const SCHEMA_VERSION: u32 = 5;
 
 pub struct Db {
     conn: Connection,
+    /// Held, never read: the lock goes when the file closes.
+    _lock: Option<std::fs::File>,
 }
 
 fn db_path() -> Option<PathBuf> {
@@ -27,10 +29,19 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
 
+        // Two processes would each merge fetches into their own copy of the
+        // lists and write over the other's rows.
+        let lock = std::fs::File::create(path.with_extension("lock"))?;
+        lock.try_lock()
+            .map_err(|e| anyhow::anyhow!("another glab-dash is using {}: {e}", path.display()))?;
+
         let conn = Connection::open(&path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
 
-        let db = Self { conn };
+        let db = Self {
+            conn,
+            _lock: Some(lock),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -38,7 +49,7 @@ impl Db {
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        let db = Self { conn };
+        let db = Self { conn, _lock: None };
         db.migrate()?;
         Ok(db)
     }
