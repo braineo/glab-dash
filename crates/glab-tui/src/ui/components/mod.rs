@@ -56,18 +56,44 @@ pub fn fuzzy_rank<'a>(items: impl Iterator<Item = &'a str>, query: &str) -> Vec<
     scored.into_iter().map(|(i, _)| i).collect()
 }
 
-struct Component<'a> {
+struct Component {
     negated: bool,
     annotation: bool,
     flex: bool,
-    needle: &'a str,
+    needle: String,
+}
+
+/// On whitespace, except a space after a backslash, which stays in the word,
+/// as orderless's `orderless-escapable-split-on-space` does.
+fn split_words(query: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = query.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&' ') {
+            word.push(' ');
+            chars.next();
+        } else if c.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Emacs orderless's prefixes: `!` negates, `&` matches the subtitle, `~`
 /// matches as a subsequence.
-fn components(query: &str) -> impl Iterator<Item = Component<'_>> {
-    query.split_whitespace().map(|word| {
-        let (negated, word) = word.strip_prefix('!').map_or((false, word), |w| (true, w));
+fn components(query: &str) -> impl Iterator<Item = Component> {
+    split_words(query).into_iter().map(|word| {
+        let (negated, word) = word
+            .strip_prefix('!')
+            .map_or((false, word.as_str()), |w| (true, w));
         let (annotation, flex, needle) = if let Some(w) = word.strip_prefix('&') {
             (true, false, w)
         } else if let Some(w) = word.strip_prefix('~') {
@@ -79,7 +105,7 @@ fn components(query: &str) -> impl Iterator<Item = Component<'_>> {
             negated,
             annotation,
             flex,
-            needle,
+            needle: needle.to_string(),
         }
     })
 }
@@ -134,7 +160,7 @@ pub fn orderless_matches(item: &str, subtitle: &str, query: &str) -> bool {
             return true;
         }
         let haystack = if c.annotation { subtitle } else { item };
-        find(haystack, c.needle, c.flex).is_some() != c.negated
+        find(haystack, &c.needle, c.flex).is_some() != c.negated
     })
 }
 
@@ -146,7 +172,7 @@ pub fn orderless_marks(query: &str, text: &str, annotation: bool) -> Vec<Option<
         if c.negated || c.annotation != annotation || c.needle.is_empty() {
             continue;
         }
-        for at in find(text, c.needle, c.flex).unwrap_or_default() {
+        for at in find(text, &c.needle, c.flex).unwrap_or_default() {
             marks[at].get_or_insert(i);
         }
     }
@@ -177,6 +203,12 @@ mod tests {
         assert_eq!(f("&@bob"), vec![1, 2]);
         assert_eq!(f("fix &opened !"), vec![0, 2]);
         assert_eq!(f("~tmweb"), vec![2]);
+        assert_eq!(
+            f("parser\\ crash"),
+            vec![0],
+            "an escaped space stays in the word"
+        );
+        assert_eq!(f("crash\\ parser"), Vec::<usize>::new());
 
         let marks = orderless_marks("rs !x &y ~fa", "Parser fail", false);
         let hit: String = marks
