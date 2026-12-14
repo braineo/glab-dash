@@ -88,12 +88,10 @@ impl App {
             }
 
             Cmd::FetchAll => self.fetch_all(),
-            Cmd::FetchAllFull => {
-                if !self.fetch_in_flight() {
-                    self.ui.last_fetched_at = None;
-                    self.data.unplanned_work_state = FetchState::Idle;
-                    self.fetch_all();
-                }
+            Cmd::RecheckOpen => {
+                self.data.unplanned_work_state = FetchState::Idle;
+                self.fetch_all();
+                self.recheck_open();
             }
             Cmd::FetchHealthData => self.fetch_unplanned_work_data(),
 

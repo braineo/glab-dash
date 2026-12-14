@@ -23,7 +23,7 @@ binding_group! {
         ('t') => SwitchTeam | "t" "Switch team",
         ('T') => SwitchTheme | "T" "Switch theme",
         ('r') => Refresh | "r" "Refresh data",
-        ('R') => FullRefresh | "R" "Full refresh (re-fetch all)",
+        ('R') => FullRefresh | "R" "Refresh and check every open item",
     }
 }
 
@@ -235,7 +235,7 @@ impl App {
             KeyAction::OpenDetail => self.action_open_detail(),
             KeyAction::OpenLink => self.action_open_related(),
             KeyAction::Refresh => self.ui.pending_cmds.push(crate::cmd::Cmd::FetchAll),
-            KeyAction::FullRefresh => self.ui.pending_cmds.push(crate::cmd::Cmd::FetchAllFull),
+            KeyAction::FullRefresh => self.ui.pending_cmds.push(crate::cmd::Cmd::RecheckOpen),
             KeyAction::FilterMenu => self.action_show_filter_menu(),
             KeyAction::SortByField => self.action_sort_by_field(),
             KeyAction::ClearFilters => self.action_clear_filters(),

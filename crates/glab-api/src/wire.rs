@@ -5,7 +5,9 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::Deserialize;
 
-use glab_core::domain::{self, Issue, Iteration, MergeRequest, Milestone, StatusValue, User};
+use glab_core::domain::{
+    self, Issue, ItemRef, Iteration, MergeRequest, Milestone, StatusValue, User,
+};
 
 /// GraphQL answers `OPEN`/`CLOSED`; everything else spells them
 /// `opened`/`closed`.
@@ -198,6 +200,53 @@ struct UserMrConnection {
 impl Paged<MergeRequest> for UserMrsQuery {
     fn page(self) -> Option<Page<MergeRequest>> {
         Some(self.user?.mrs)
+    }
+}
+
+/// Any walk document after `select_updated_at`.  The connection is the root
+/// `issues`, or sits one level down under whichever fields the document
+/// asked for.
+#[derive(Deserialize)]
+pub(crate) struct UpdatedAtQuery {
+    #[serde(alias = "project", alias = "user")]
+    namespace: Option<UpdatedAtParent>,
+    issues: Option<Page<UpdatedAt>>,
+}
+
+#[derive(Deserialize)]
+struct UpdatedAtParent {
+    #[serde(
+        rename = "workItems",
+        alias = "mergeRequests",
+        alias = "authoredMergeRequests",
+        alias = "assignedMergeRequests",
+        alias = "reviewRequestedMergeRequests"
+    )]
+    nodes: Page<UpdatedAt>,
+}
+
+#[derive(Deserialize)]
+struct UpdatedAt {
+    reference: String,
+    #[serde(rename = "updatedAt")]
+    updated_at: DateTime<FixedOffset>,
+}
+
+impl Paged<(ItemRef, DateTime<Utc>)> for UpdatedAtQuery {
+    fn page(self) -> Option<Page<(ItemRef, DateTime<Utc>)>> {
+        let page = self.issues.or(self.namespace.map(|parent| parent.nodes))?;
+        let nodes = page
+            .nodes
+            .into_iter()
+            .filter_map(|node| {
+                let item = ItemRef::from_reference(&node.reference)?;
+                Some((item, node.updated_at.with_timezone(&Utc)))
+            })
+            .collect();
+        Some(Page {
+            nodes,
+            page_info: page.page_info,
+        })
     }
 }
 

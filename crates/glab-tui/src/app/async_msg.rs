@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::cmd::Cmd;
 use glab_core::domain::RelatedItem;
 use glab_core::domain::{Issue, Item, ItemKind, ItemRef, MergeRequest, StatusValue};
 
-use super::fetch::{CLOSED_SYNC, closed_walks};
+use super::fetch::CLOSED_SYNC;
 use super::issue_actions;
-use super::{App, AsyncMsg, ClosedPage, ClosedSync, ClosedWalk, FetchState, View};
+use super::{App, AsyncMsg, ClosedPage, FetchState, OpenRecheck, View};
 
 impl App {
     pub(super) fn handle_async_msg(&mut self, msg: AsyncMsg) {
@@ -26,63 +26,66 @@ impl App {
                     self.show_error(format!("Issues: {e:#}"));
                 }
             },
-            AsyncMsg::ClosedPage { walk, page, last } => match page {
+            AsyncMsg::ClosedPage {
+                walk,
+                page,
+                reached,
+                last,
+            } => match page {
                 Ok(page) => {
-                    // A member walk is instance-wide: the project walks
-                    // already have what lies in a tracking project.
-                    let config = &self.ctx.config;
-                    let member = matches!(walk, ClosedWalk::Member(_) | ClosedWalk::MrMember(..));
-                    let untracked = |path: &str| !member || !config.is_tracking_project(path);
                     // Items before progress: a quit in between fetches the
                     // page again rather than skipping it.
-                    let reached = match page {
-                        ClosedPage::Issues(issues) => {
-                            let reached = issues.last().map(|i| i.updated_at);
-                            let issues = issues
-                                .into_iter()
-                                .filter(|i| untracked(i.project_path()))
-                                .collect();
+                    match page {
+                        ClosedPage::Issues(issues) if !issues.is_empty() => {
                             let changed = self.merge_issues(issues);
                             self.persist_issues(changed);
                             self.ui.dirty.issues = true;
-                            reached
                         }
-                        ClosedPage::Mrs(mrs) => {
-                            let reached = mrs.last().map(|m| m.updated_at);
-                            let mrs = mrs
-                                .into_iter()
-                                .filter(|m| untracked(m.project_path()))
-                                .collect();
-                            let changed = self.merge_mrs(mrs, true);
+                        ClosedPage::Mrs(mrs) if !mrs.is_empty() => {
+                            let changed = self.merge_mrs(mrs);
                             self.persist_mrs(changed);
                             self.ui.dirty.mrs = true;
-                            reached
                         }
-                    };
-                    let sync = if last {
-                        let walks = closed_walks(&self.ctx.config);
-                        let next = walks.iter().skip_while(|w| **w != walk).nth(1);
-                        ClosedSync {
-                            walk: next.cloned(),
-                            updated_at: None,
-                        }
-                    } else {
-                        ClosedSync {
-                            walk: Some(walk),
-                            updated_at: reached,
-                        }
-                    };
-                    let _ = self.ctx.db.set_kv(CLOSED_SYNC, &sync);
-                    self.ui.closed_sync = sync.walk.is_some().then_some(sync);
+                        ClosedPage::Issues(_) | ClosedPage::Mrs(_) => {}
+                    }
+                    if let Some(sync) = self.ui.closed_syncs.iter_mut().find(|s| s.walk == walk) {
+                        sync.done = last;
+                        sync.updated_at = reached.or(sync.updated_at);
+                    }
+                    let _ = self.ctx.db.set_kv(CLOSED_SYNC, &self.ui.closed_syncs);
+                    if last {
+                        tracing::info!(?walk, "closed walk done");
+                    }
                 }
                 Err(e) => {
-                    self.ui.closed_sync = None;
+                    tracing::warn!(?walk, error = format!("{e:#}"), "closed walk ✗");
                     self.show_error(format!("Closed items: {e:#}"));
                 }
             },
-            AsyncMsg::MrsLoaded(result, incremental) => match result {
+            AsyncMsg::OpenRechecked(result) => match result {
+                Ok(OpenRecheck { issues, mrs, gone }) => {
+                    let changed = self.merge_issues(issues);
+                    self.ui.pending_cmds.push(Cmd::PersistIssues(changed));
+                    let changed = self.merge_mrs(mrs);
+                    self.ui.pending_cmds.push(Cmd::PersistMrs(changed));
+                    for item in &gone {
+                        self.drop_item(item);
+                    }
+                    if !gone.is_empty() {
+                        self.ui.error = Some(format!(
+                            "removed {} no longer on GitLab, the log names them",
+                            gone.len()
+                        ));
+                    }
+                    self.sync_detail_snapshots();
+                    self.ui.dirty.issues = true;
+                    self.ui.dirty.mrs = true;
+                }
+                Err(e) => self.show_error(format!("Recheck: {e:#}")),
+            },
+            AsyncMsg::MrsLoaded(result) => match result {
                 Ok(mrs) => {
-                    let changed = self.merge_mrs(mrs, incremental);
+                    let changed = self.merge_mrs(mrs);
                     self.ui.pending_cmds.push(Cmd::PersistMrs(changed));
                     self.sync_detail_snapshots();
                     self.record_fetch_done();
@@ -94,7 +97,13 @@ impl App {
                     self.show_error(format!("MRs: {e:#}"));
                 }
             },
-            AsyncMsg::ItemGone(item) => self.drop_item(&item),
+            AsyncMsg::ItemGone(item) => {
+                self.drop_item(&item);
+                self.show_error(format!(
+                    "{} is gone from GitLab; removed it",
+                    item.reference()
+                ));
+            }
             AsyncMsg::DiscussionsLoaded(result) => {
                 self.ui.loading = false;
                 match result {
@@ -307,70 +316,12 @@ impl App {
     /// Keeps whichever copy is newer, so a slow page cannot undo a later
     /// change.  Returns the ids it wrote.
     fn merge_issues(&mut self, fetched: Vec<Issue>) -> Vec<String> {
-        let mut pos: HashMap<String, usize> = self
-            .data
-            .issues
-            .iter()
-            .enumerate()
-            .map(|(i, issue)| (issue.id.clone(), i))
-            .collect();
-        let mut changed = Vec::new();
-        for item in fetched {
-            match pos.get(&item.id) {
-                Some(&i) if self.data.issues[i].updated_at > item.updated_at => {}
-                Some(&i) => {
-                    changed.push(item.id.clone());
-                    self.data.issues[i] = item;
-                }
-                None => {
-                    changed.push(item.id.clone());
-                    pos.insert(item.id.clone(), self.data.issues.len());
-                    self.data.issues.push(item);
-                }
-            }
-        }
-        changed
+        merge_newer(&mut self.data.issues, fetched, |i| &i.id, |i| i.updated_at)
     }
 
-    /// As [`merge_issues`](Self::merge_issues), comparing at second
-    /// precision: GraphQL truncates sub-second timestamps.
-    fn merge_mrs(&mut self, fetched: Vec<MergeRequest>, incremental: bool) -> Vec<String> {
-        let mut changed = Vec::new();
-        if !incremental {
-            // A full walk lists open merge requests only, so a cached open one
-            // it did not return is no longer open.  Closed stands in until the
-            // background walk brings the real state, merged or closed.
-            let returned: HashSet<&String> = fetched.iter().map(|m| &m.id).collect();
-            for mr in &mut self.data.mrs {
-                if mr.is_open() && !returned.contains(&mr.id) {
-                    mr.state = "closed".to_string();
-                    changed.push(mr.id.clone());
-                }
-            }
-        }
-        let mut pos: HashMap<String, usize> = self
-            .data
-            .mrs
-            .iter()
-            .enumerate()
-            .map(|(i, mr)| (mr.id.clone(), i))
-            .collect();
-        for item in fetched {
-            match pos.get(&item.id) {
-                Some(&i)
-                    if self.data.mrs[i].updated_at.timestamp() > item.updated_at.timestamp() => {}
-                Some(&i) => {
-                    changed.push(item.id.clone());
-                    self.data.mrs[i] = item;
-                }
-                None => {
-                    changed.push(item.id.clone());
-                    pos.insert(item.id.clone(), self.data.mrs.len());
-                    self.data.mrs.push(item);
-                }
-            }
-        }
-        changed
+    /// As [`merge_issues`](Self::merge_issues).
+    fn merge_mrs(&mut self, fetched: Vec<MergeRequest>) -> Vec<String> {
+        merge_newer(&mut self.data.mrs, fetched, |m| &m.id, |m| m.updated_at)
     }
 
     /// Leaves its detail view if that is where the user is.
@@ -396,10 +347,7 @@ impl App {
             }
             self.ui.dirty.selection = true;
         }
-        self.show_error(format!(
-            "{} is gone from GitLab; removed it",
-            item.reference()
-        ));
+        tracing::info!(item = item.reference(), "gone from GitLab, removed");
     }
 
     fn sync_detail_snapshots(&mut self) {
@@ -414,5 +362,88 @@ fn sync_snapshot<T: Item + Clone>(snapshot: &mut Option<T>, items: &[T]) {
     };
     if let Some(fresh) = items.iter().find(|i| i.gid() == gid) {
         *snapshot = Some(fresh.clone());
+    }
+}
+
+/// Compares at second precision: GraphQL truncates a merge request's
+/// sub-second timestamps.
+fn merge_newer<T: Item>(
+    stored: &mut Vec<T>,
+    fetched: Vec<T>,
+    id: impl Fn(&T) -> &String,
+    updated_at: impl Fn(&T) -> chrono::DateTime<chrono::Utc>,
+) -> Vec<String> {
+    let mut pos: HashMap<String, usize> = stored
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (id(item).clone(), i))
+        .collect();
+    let mut changed = Vec::new();
+    for item in fetched {
+        match pos.get(id(&item)) {
+            Some(&i) if updated_at(&stored[i]).timestamp() > updated_at(&item).timestamp() => {}
+            Some(&i) => {
+                if stored[i].state() != item.state() {
+                    tracing::info!(
+                        item = item.reference(),
+                        from = stored[i].state(),
+                        to = item.state(),
+                        "state changed"
+                    );
+                }
+                changed.push(id(&item).clone());
+                stored[i] = item;
+            }
+            None => {
+                changed.push(id(&item).clone());
+                pos.insert(id(&item).clone(), stored.len());
+                stored.push(item);
+            }
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mr(id: &str, state: &str, updated_at: &str) -> MergeRequest {
+        MergeRequest {
+            id: id.to_string(),
+            state: state.to_string(),
+            updated_at: updated_at.parse().unwrap(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_fetched_copy_replaces_the_stored_one_unless_it_is_older() {
+        let merge = |stored: MergeRequest, fetched: MergeRequest| {
+            let mut stored = vec![stored];
+            let changed = merge_newer(&mut stored, vec![fetched], |m| &m.id, |m| m.updated_at);
+            (stored.remove(0).state, changed.len())
+        };
+        let noon = "2026-01-01T12:00:00Z";
+
+        let older = mr("a", "opened", "2026-01-01T11:00:00Z");
+        assert_eq!(merge(mr("a", "merged", noon), older), ("merged".into(), 0));
+
+        // A pipeline finishing leaves `updatedAt` alone, so an equal
+        // timestamp still carries news.
+        let same_second = mr("a", "merged", "2026-01-01T12:00:00.900Z");
+        assert_eq!(
+            merge(mr("a", "opened", noon), same_second),
+            ("merged".into(), 1)
+        );
+    }
+
+    #[test]
+    fn an_unknown_item_is_appended() {
+        let mut stored = vec![mr("a", "opened", "2026-01-01T12:00:00Z")];
+        let fetched = vec![mr("b", "closed", "2026-01-01T12:00:00Z")];
+        let changed = merge_newer(&mut stored, fetched, |m| &m.id, |m| m.updated_at);
+        assert_eq!(changed, ["b"]);
+        assert_eq!(stored.len(), 2);
     }
 }

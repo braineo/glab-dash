@@ -39,6 +39,7 @@ pub async fn run(mut app: App, mut async_rx: mpsc::UnboundedReceiver<AsyncMsg>) 
 
     app.load_from_db();
     app.fetch_all();
+    app.recheck_open();
 
     // Block on select! for the first event, then drain the rest before
     // rendering once, so a burst of held keys coalesces into one paint.

@@ -112,24 +112,36 @@ pub enum ClosedPage {
     Mrs(Vec<MergeRequest>),
 }
 
-/// How far the closed fetch got: the walks before `walk` are done, and
-/// `walk` has stored everything updated up to `updated_at`.  `walk` is
-/// `None` once every walk is done.
-#[derive(Serialize, Deserialize)]
+/// `walk` has stored everything updated up to `updated_at`, and once `done`
+/// everything: the refresh cursor covers what changes after that.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ClosedSync {
-    pub walk: Option<ClosedWalk>,
+    pub walk: ClosedWalk,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub done: bool,
+}
+
+/// What listing the open items again turned up.  `gone` are stored as open
+/// and no longer on GitLab under that reference.
+pub struct OpenRecheck {
+    pub issues: Vec<Issue>,
+    pub mrs: Vec<MergeRequest>,
+    pub gone: Vec<ItemRef>,
 }
 
 pub enum AsyncMsg {
     IssuesLoaded(Result<Vec<Issue>>),
-    /// `last` is the walk's final page.
+    /// The items of one page the store lacked or held an older copy of.
+    /// `reached` is the `updatedAt` the page ended on; `last` is the walk's
+    /// final page.
     ClosedPage {
         walk: ClosedWalk,
         page: Result<ClosedPage>,
+        reached: Option<chrono::DateTime<chrono::Utc>>,
         last: bool,
     },
-    MrsLoaded(Result<Vec<MergeRequest>>, bool),
+    OpenRechecked(Result<OpenRecheck>),
+    MrsLoaded(Result<Vec<MergeRequest>>),
     DiscussionsLoaded(Result<Vec<glab_core::domain::Discussion>>),
     /// GitLab answered 404 for it.
     ItemGone(ItemRef),
@@ -224,8 +236,9 @@ pub struct UiState {
     /// Not a fetch leg: it can run for minutes, and neither the spinner nor
     /// the next refresh waits on it.
     pub closed_fetch: Option<tokio::task::JoinHandle<()>>,
-    /// `None` when no closed fetch is running.
-    pub closed_sync: Option<ClosedSync>,
+    /// One per walk, in config order; empty until the first closed fetch.
+    pub closed_syncs: Vec<ClosedSync>,
+    pub open_recheck: Option<tokio::task::JoinHandle<()>>,
     pub last_fetch_ms: Option<u64>,
     pub needs_redraw: bool,
     pub dirty: Dirty,
@@ -307,7 +320,8 @@ impl App {
                 fetch_legs_left: 0,
                 fetch_tasks: Vec::new(),
                 closed_fetch: None,
-                closed_sync: None,
+                closed_syncs: Vec::new(),
+                open_recheck: None,
                 last_fetch_ms: None,
                 needs_redraw: true,
                 dirty: Dirty::default(),

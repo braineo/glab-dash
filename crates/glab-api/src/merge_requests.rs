@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::IntoStaticStr;
 
-use glab_core::domain::MergeRequest;
+use glab_core::domain::{ItemRef, MergeRequest};
 use urlencoding::encode;
 
 use crate::client::{
-    GitLabClient, PAGE_SIZE, document, get_mutation_payload, join_walks, state_value,
+    GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids, join_walks,
+    select_updated_at, state_value,
 };
-use crate::wire::{ProjectMrsQuery, UserMrsQuery};
+use crate::wire::{ProjectMrsQuery, UpdatedAtQuery, UserMrsQuery};
 
 const MR_FIELDS: &str = r"
     fragment MrFields on MergeRequest {
@@ -36,6 +37,10 @@ const MR_FIELDS: &str = r"
         resolvedDiscussionsCount
     }
 ";
+
+/// GitLab scores a page asked for by `iids` at about 76 plus 3.6 a node, where
+/// a plain page of a hundred is 148.  Forty comes to 220 of the 250 allowed.
+const FIND_PAGE_SIZE: u32 = 40;
 
 /// `None` asks for every state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
@@ -75,31 +80,33 @@ impl UserMrRole {
 struct MrWalk {
     op: &'static str,
     query: String,
+    updated_at_query: String,
     variables: fn(&str, Option<MrState>, Option<&str>, Option<&str>) -> Value,
 }
 
+/// `$iids` is left null by `variables`, which asks for every merge request.
 fn project_walk() -> MrWalk {
-    MrWalk {
-        op: "listProjectMrs",
-        query: document(
-            r"
-            query listProjectMrs($projectPath: ID!, $state: MergeRequestState, $updatedAfter: Time, $after: String, $first: Int) {
-                project(fullPath: $projectPath) {
-                    mergeRequests(
-                        state: $state
-                        updatedAfter: $updatedAfter
-                        after: $after
-                        first: $first
-                        sort: UPDATED_ASC
-                    ) {
-                        nodes { ...MrFields }
-                        pageInfo { hasNextPage endCursor }
-                    }
+    let doc = r"
+        query listProjectMrs($projectPath: ID!, $state: MergeRequestState, $updatedAfter: Time, $iids: [String!], $after: String, $first: Int) {
+            project(fullPath: $projectPath) {
+                mergeRequests(
+                    state: $state
+                    updatedAfter: $updatedAfter
+                    iids: $iids
+                    after: $after
+                    first: $first
+                    sort: UPDATED_ASC
+                ) {
+                    nodes { ...MrFields }
+                    pageInfo { hasNextPage endCursor }
                 }
             }
-            ",
-            MR_FIELDS,
-        ),
+        }
+    ";
+    MrWalk {
+        op: "listProjectMrs",
+        query: document(doc, MR_FIELDS),
+        updated_at_query: select_updated_at(doc, "...MrFields"),
         variables: |project, state, updated_after, after| {
             serde_json::json!({
                 "projectPath": project,
@@ -113,24 +120,23 @@ fn project_walk() -> MrWalk {
 }
 
 fn user_walk(role: UserMrRole) -> MrWalk {
+    let doc = format!(
+        r"
+        query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
+            user(username: $username) {{
+                {field}(state: $state, after: $after, updatedAfter: $updatedAfter, first: $first, sort: UPDATED_ASC) {{
+                    nodes {{ ...MrFields }}
+                    pageInfo {{ hasNextPage endCursor }}
+                }}
+            }}
+        }}
+        ",
+        field = role.field(),
+    );
     MrWalk {
         op: "listUserMrs",
-        query: document(
-            &format!(
-                r"
-                query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
-                    user(username: $username) {{
-                        {field}(state: $state, after: $after, updatedAfter: $updatedAfter, first: $first, sort: UPDATED_ASC) {{
-                            nodes {{ ...MrFields }}
-                            pageInfo {{ hasNextPage endCursor }}
-                        }}
-                    }}
-                }}
-                ",
-                field = role.field(),
-            ),
-            MR_FIELDS,
-        ),
+        query: document(&doc, MR_FIELDS),
+        updated_at_query: select_updated_at(&doc, "...MrFields"),
         variables: |member, state, updated_after, after| {
             serde_json::json!({
                 "username": member,
@@ -171,13 +177,6 @@ impl GitLabClient {
         state: Option<MrState>,
         updated_after: Option<&str>,
     ) -> Result<Vec<MergeRequest>> {
-        tracing::info!(
-            members = members.len(),
-            ?updated_after,
-            "list_user_mrs start"
-        );
-        let overall = std::time::Instant::now();
-
         // ponytail: unbounded fan-out (members × 3). Meter it with a Semaphore
         // if GitLab starts answering 429.
         let mut set = tokio::task::JoinSet::new();
@@ -201,21 +200,14 @@ impl GitLabClient {
                             "user_mrs ✓"
                         ),
                         Err(e) => {
-                            tracing::warn!(member, role = role.field(), error = ?e, elapsed_ms, "user_mrs ✗");
+                            tracing::debug!(member, role = role.field(), error = ?e, elapsed_ms, "user_mrs ✗");
                         }
                     }
                     (idx * 3 + role_idx, mrs)
                 });
             }
         }
-        let all = join_walks(set, |m| &m.id).await?;
-
-        tracing::info!(
-            total = all.len(),
-            elapsed_ms = overall.elapsed().as_millis(),
-            "list_user_mrs done"
-        );
-        Ok(all)
+        join_walks(set, |m| &m.id).await
     }
 
     async fn user_mrs(
@@ -232,35 +224,56 @@ impl GitLabClient {
         .await
     }
 
-    /// One page of [`list_project_mrs`](Self::list_project_mrs) for one
-    /// project, and the cursor of the next.
-    pub async fn project_mrs_page(
+    /// One page of what [`list_project_mrs`](Self::list_project_mrs) walks
+    /// for one project.
+    pub async fn project_mrs_updated_at_page(
         &self,
         project: &str,
         state: Option<MrState>,
         updated_after: Option<&str>,
         after: Option<&str>,
-    ) -> Result<(Vec<MergeRequest>, Option<String>)> {
+    ) -> Result<UpdatedAtPage> {
         let walk = project_walk();
         let variables = (walk.variables)(project, state, updated_after, after);
-        self.page::<MergeRequest, ProjectMrsQuery>(walk.op, &walk.query, variables)
+        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
             .await
     }
 
-    /// One page of one member's merge requests in one role, and the cursor
-    /// of the next.
-    pub async fn user_mrs_page(
+    /// One page of one member's merge requests in one role.
+    pub async fn user_mrs_updated_at_page(
         &self,
         member: &str,
         role: UserMrRole,
         state: Option<MrState>,
         updated_after: Option<&str>,
         after: Option<&str>,
-    ) -> Result<(Vec<MergeRequest>, Option<String>)> {
+    ) -> Result<UpdatedAtPage> {
         let walk = user_walk(role);
         let variables = (walk.variables)(member, state, updated_after, after);
-        self.page::<MergeRequest, UserMrsQuery>(walk.op, &walk.query, variables)
+        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
             .await
+    }
+
+    /// Those of `items` GitLab still has: one deleted, moved, or hidden from
+    /// the token is left out.
+    pub async fn find_mrs(&self, items: &[ItemRef]) -> Result<Vec<MergeRequest>> {
+        let iids = group_iids(items);
+        let projects: Vec<String> = iids.keys().cloned().collect();
+        let walk = project_walk();
+        let variables = walk.variables;
+        self.walk_each::<MergeRequest, ProjectMrsQuery>(
+            walk.op,
+            walk.query,
+            &projects,
+            |m| &m.id,
+            move |project, after| {
+                let mut variables = variables(project, None, None, after);
+                variables["iids"] = serde_json::json!(iids[project]);
+                variables["first"] = serde_json::json!(FIND_PAGE_SIZE);
+                variables
+            },
+        )
+        .await
     }
 
     pub async fn close_mr(&self, project: &str, iid: &str) -> Result<MergeRequest> {
