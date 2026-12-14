@@ -114,12 +114,15 @@ pub fn render(
             let pipeline_status = item.pipeline_status().unwrap_or("-");
             let pipeline_icon = styles::pipeline_icon(pipeline_status);
 
-            let mut title = list_model::marked(&item.title, Style::default(), query, false);
-            if item.draft {
-                title
-                    .spans
-                    .insert(0, Span::raw(format!("{} ", styles::ICON_DRAFT)));
-            }
+            let title = list_model::marked(&item.title, Style::default(), query, false);
+
+            let state_text = list_model::show_mr_state(item);
+            let state_style = styles::state_style(state_text);
+            let mut state_line = mark(state_text, state_style);
+            let state_icon = styles::state_icon(state_text);
+            state_line
+                .spans
+                .insert(0, Span::styled(format!("{state_icon} "), state_style));
 
             let reviewers = item
                 .reviewers
@@ -172,6 +175,7 @@ pub fn render(
                 )),
                 Cell::from(mark(&source_str, styles::source_external_style())),
                 Cell::from(title),
+                Cell::from(state_line),
                 Cell::from(mark(author, styles::fg(styles::cyan()))),
                 Cell::from(mark(&reviewers, styles::fg(styles::magenta()))),
                 diff_cell,
@@ -189,7 +193,7 @@ pub fn render(
             let is_selected = selected_idx == Some(row_idx);
             if is_selected {
                 row.style(styles::selected_style())
-            } else if item.draft {
+            } else if !item.is_open() {
                 row.style(styles::draft_style())
             } else if row_idx % 2 == 1 {
                 row.style(styles::row_alt_style())
@@ -203,6 +207,7 @@ pub fn render(
         Constraint::Length(7),  // IID
         Constraint::Length(10), // Source
         Constraint::Min(20),    // Title
+        Constraint::Length(9),  // State
         Constraint::Length(12), // Author
         Constraint::Length(12), // Reviewer
         Constraint::Length(12), // +/- diff
@@ -213,7 +218,7 @@ pub fn render(
     ];
 
     let header = Row::new(vec![
-        "ID", "Source", "Title", "Author", "Reviewer", "+/-", "Pipeline", " A", "Threads",
+        "ID", "Source", "Title", "State", "Author", "Reviewer", "+/-", "Pipeline", " A", "Threads",
         "Updated",
     ])
     .style(styles::header_style())

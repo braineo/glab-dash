@@ -612,7 +612,7 @@ pub fn state_style(state: &str) -> Style {
         "opened" => Style::default().fg(green()),
         "closed" => Style::default().fg(red()),
         "merged" => Style::default().fg(magenta()),
-        "locked" => Style::default().fg(text_dim()),
+        "locked" | "draft" => Style::default().fg(text_dim()),
         _ => Style::default().fg(text()),
     }
 }
@@ -649,6 +649,7 @@ pub fn state_icon(state: &str) -> &'static str {
         "opened" => ICON_OPEN,
         "closed" => ICON_CLOSED,
         "merged" => ICON_MERGED,
+        "draft" => ICON_DRAFT,
         _ => " ",
     }
 }
