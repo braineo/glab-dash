@@ -74,7 +74,7 @@ impl GitLabClient {
         let json = match result {
             Ok(json) => json,
             Err(e) => {
-                tracing::warn!(op, error = ?e, elapsed_ms, "graphql ✗");
+                tracing::debug!(op, error = ?e, elapsed_ms, "graphql ✗");
                 return Err(e);
             }
         };
@@ -181,7 +181,7 @@ impl GitLabClient {
         if !status.is_success() {
             let url = resp.url().to_string();
             let body = resp.text().await.unwrap_or_default();
-            tracing::warn!(%status, %url, %body, "http ✗");
+            tracing::debug!(%status, %url, %body, "http ✗");
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Err(NotFound.into());
             }
@@ -285,7 +285,7 @@ async fn with_retry<T, Fut: Future<Output = Result<T>>>(
                 return Err(e);
             }
             Err(e) => {
-                tracing::warn!(op, tries, error = ?e, ?delay, "retrying");
+                tracing::debug!(op, tries, error = ?e, ?delay, "retrying");
                 tokio::time::sleep(delay).await;
                 delay *= 2;
                 tries += 1;

@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
 
-/// Logs go to `~/.cache/glab-dash/glab-dash.log` (or `$GLAB_DASH_LOG_DIR`), at
-/// the level `GLAB_DASH_LOG` sets.
+/// Enough to read a weekend outage on the Monday after.
+const LOG_FILES_KEPT: usize = 7;
+
+/// Logs go to `~/.cache/glab-dash/glab-dash.<date>.log` (or
+/// `$GLAB_DASH_LOG_DIR`), at the level `GLAB_DASH_LOG` sets.
 ///
 /// The returned `WorkerGuard` must outlive the program: the background writer
 /// flushes when it drops.
@@ -12,7 +15,13 @@ pub fn init() -> Result<tracing_appender::non_blocking::WorkerGuard> {
         .context("Could not determine log directory")?;
     std::fs::create_dir_all(&log_dir).context("Failed to create log directory")?;
 
-    let file_appender = tracing_appender::rolling::never(&log_dir, "glab-dash.log");
+    let file_appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("glab-dash")
+        .filename_suffix("log")
+        .max_log_files(LOG_FILES_KEPT)
+        .build(&log_dir)
+        .context("Failed to open log file")?;
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
     let filter =
