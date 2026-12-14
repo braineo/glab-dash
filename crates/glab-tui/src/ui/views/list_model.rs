@@ -176,6 +176,14 @@ pub fn issue_annotation(item: &Issue) -> String {
     .join(" ")
 }
 
+pub fn show_mr_state(item: &MergeRequest) -> &str {
+    if item.draft && item.is_open() {
+        "draft"
+    } else {
+        &item.state
+    }
+}
+
 /// Every column but the title, and the assignees, for the search's `&`
 /// components.
 pub fn mr_annotation(item: &MergeRequest) -> String {
@@ -185,6 +193,7 @@ pub fn mr_annotation(item: &MergeRequest) -> String {
     [
         format!("!{}", item.iid).as_str(),
         item.project_path(),
+        show_mr_state(item),
         pipeline,
     ]
     .into_iter()

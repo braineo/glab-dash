@@ -405,3 +405,15 @@ fn window_scrolls_only_as_far_as_the_cursor_needs() {
     list.table_state.select(Some(3));
     assert_eq!(list.window().0, 3..13);
 }
+
+#[test]
+fn a_draft_is_a_state_only_while_the_merge_request_is_open() {
+    let mr = |state: &str, draft| glab_core::domain::MergeRequest {
+        state: state.to_string(),
+        draft,
+        ..Default::default()
+    };
+    assert_eq!(show_mr_state(&mr("opened", true)), "draft");
+    assert_eq!(show_mr_state(&mr("opened", false)), "opened");
+    assert_eq!(show_mr_state(&mr("merged", true)), "merged");
+}
