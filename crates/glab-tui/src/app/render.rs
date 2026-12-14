@@ -162,7 +162,7 @@ impl App {
                 error: self.ui.error.as_deref(),
                 last_fetched_at: self.ui.last_fetched_at,
                 last_fetch_ms: self.ui.last_fetch_ms,
-                background: self.closed_sync_progress(),
+                background: self.show_background_work(),
                 hints,
             },
         );

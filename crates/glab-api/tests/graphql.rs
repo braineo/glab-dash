@@ -276,3 +276,62 @@ async fn work_item_state_is_normalized_to_the_rest_spelling() {
     assert_eq!(closed.state, "closed");
     assert!(closed.closed_at.is_some());
 }
+
+fn updated_at_page(reference: &str) -> Value {
+    json!({
+        "nodes": [{ "reference": reference, "updatedAt": "2026-01-02T00:00:00Z" }],
+        "pageInfo": { "hasNextPage": false, "endCursor": null },
+    })
+}
+
+#[tokio::test]
+async fn reads_updated_at_from_wherever_the_walk_keeps_its_connection() {
+    let (_server, client) = mock_graphql(vec![
+        json!({ "data": { "namespace": { "workItems": updated_at_page("g/p#1") } } }),
+        json!({ "data": { "issues": updated_at_page("g/p#2") } }),
+        json!({ "data": { "project": { "mergeRequests": updated_at_page("g/p!3") } } }),
+        json!({ "data": { "user": { "reviewRequestedMergeRequests": updated_at_page("g/p!4") } } }),
+        json!({ "data": { "user": null } }),
+    ])
+    .await;
+
+    let mut references = Vec::new();
+    let reviewer = glab_api::UserMrRole::Reviewer;
+    for page in [
+        client
+            .namespace_issues_updated_at_page("g", None, None, None)
+            .await,
+        client
+            .assigned_issues_updated_at_page("me", None, None, None)
+            .await,
+        client
+            .project_mrs_updated_at_page("g/p", None, None, None)
+            .await,
+        client
+            .user_mrs_updated_at_page("me", reviewer, None, None, None)
+            .await,
+        client
+            .user_mrs_updated_at_page("gone", reviewer, None, None, None)
+            .await,
+    ] {
+        let (nodes, next) = page.unwrap();
+        assert!(next.is_none());
+        references.extend(nodes.into_iter().map(|(item, _)| item.reference()));
+    }
+
+    assert_eq!(references, ["g/p#1", "g/p#2", "g/p!3", "g/p!4"]);
+}
+
+#[tokio::test]
+async fn finds_issues_by_asking_each_project_for_its_iids() {
+    let (server, client) = mock_graphql(vec![work_item_page(&[work_item("1")], None)]).await;
+
+    let asked = ["1", "2"].map(|iid| glab_core::domain::ItemRef::issue("g/p", iid));
+    let found = client.find_issues(&asked).await.unwrap();
+
+    assert_eq!(found.len(), 1, "the one GitLab no longer has is left out");
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    assert_eq!(body["variables"]["path"], "g/p");
+    assert_eq!(body["variables"]["iids"], json!(["1", "2"]));
+}

@@ -3,7 +3,8 @@ use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use glab_core::domain::ItemKind;
+use chrono::{DateTime, Utc};
+use glab_core::domain::{ItemKind, ItemRef};
 use urlencoding::encode;
 
 use crate::wire::{Page, Paged, Response};
@@ -242,6 +243,26 @@ const USER_FIELDS: &str = r"
 ";
 
 pub(crate) const PAGE_SIZE: u32 = 100;
+
+/// Each item's reference and `updatedAt`, then the cursor of the next page.
+pub type UpdatedAtPage = (Vec<(ItemRef, DateTime<Utc>)>, Option<String>);
+
+/// `doc` with its nodes cut down to what tells a stored copy is stale: a tenth
+/// of the bytes, and a third to a tenth of the time, of the full selection.
+/// `spread` is the fragment spread `doc` selects its nodes with.
+pub(crate) fn select_updated_at(doc: &str, spread: &str) -> String {
+    doc.replace(spread, "reference(full: true) updatedAt")
+}
+
+pub(crate) fn group_iids(items: &[ItemRef]) -> std::collections::HashMap<String, Vec<String>> {
+    let mut iids = std::collections::HashMap::<String, Vec<String>>::new();
+    for item in items {
+        iids.entry(item.project.clone())
+            .or_default()
+            .push(item.iid.clone());
+    }
+    iids
+}
 
 const ATTEMPTS: u32 = 3;
 

@@ -33,7 +33,7 @@ pub enum Cmd {
     PersistLastFetchedAt(u64),
 
     FetchAll,
-    FetchAllFull,
+    RecheckOpen,
     FetchHealthData,
 
     SpawnCloseIssue {
