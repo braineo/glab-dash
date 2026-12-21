@@ -10,10 +10,11 @@ use crate::ui::views::DetailState;
 use glab_core::domain::{MergeRequest, RelatedItem};
 
 binding_group! {
-    /// A merge request's relations live in its description, so `L` writes one
-    /// there and nothing can drop one.
-    pub MR_LINK_GROUP: "Linked Issues" {
-        ('L') => AddLink | "L" "Name an issue this closes",
+    /// An issue is named in the description, which nothing here can drop; a
+    /// dependency on another merge request is stored and can be.
+    pub MR_LINK_GROUP: "Linked Items" {
+        ('L') => AddLink | "L" "Link an issue or merge request",
+        ('d') => RemoveLink | "d" "Remove a dependency (on its row)",
         (key Enter) => OpenLink | "Enter" "Open the linked item",
     }
 }

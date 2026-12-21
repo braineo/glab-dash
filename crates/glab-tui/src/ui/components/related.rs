@@ -30,8 +30,10 @@ pub fn handle_key(
                 return EventResult::Bubble;
             };
             fx.cmds.push(Cmd::RemoveLink {
+                kind: cx.kind,
                 gid: cx.gid.clone(),
                 target_gid: target.gid.clone(),
+                relation: target.relation,
             });
         }
         _ => return EventResult::Bubble,
@@ -121,6 +123,7 @@ fn row(related: &RelatedItem, reference: &str, ref_width: usize, width: usize) -
 
 #[derive(Clone, Copy)]
 enum Choice {
+    /// To an item of the view's own kind.
     Link(Relation),
     /// The only way GitLab relates an issue to a merge request.  Named from
     /// the merge request's side, since that is where the line lives.
@@ -138,6 +141,8 @@ fn choices(kind: ItemKind) -> Vec<(&'static str, Choice)> {
             ("related MR", Choice::Mention(Relation::RelatesTo)),
         ],
         ItemKind::MergeRequest => vec![
+            ("blocked by", Choice::Link(Relation::BlockedBy)),
+            ("blocks", Choice::Link(Relation::Blocks)),
             ("closes", Choice::Mention(Relation::Closes)),
             ("relates to", Choice::Mention(Relation::RelatesTo)),
         ],
@@ -160,8 +165,12 @@ fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
             let gid = gid.clone();
             app.ui.overlay = match choice {
                 Choice::Link(relation) => {
-                    let rows = issue_rows(&app.data.issues, &gid);
-                    pick_target(label, ItemKind::Issue, rows, move |target| Cmd::AddLink {
+                    let rows = match kind {
+                        ItemKind::Issue => issue_rows(&app.data.issues, &gid),
+                        ItemKind::MergeRequest => mr_rows(&app.data.mrs, &gid),
+                    };
+                    pick_target(label, kind, rows, move |target| Cmd::AddLink {
+                        kind,
                         gid: gid.clone(),
                         target,
                         relation,
@@ -433,17 +442,20 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_request_offers_mentions_alone() {
-        assert!(
-            choices(ItemKind::MergeRequest)
+    fn both_kinds_offer_blocking_and_unique_labels() {
+        for kind in [ItemKind::Issue, ItemKind::MergeRequest] {
+            let links: Vec<Relation> = choices(kind)
                 .iter()
-                .all(|(_, c)| matches!(c, Choice::Mention(_))),
-        );
-        assert!(
-            choices(ItemKind::Issue)
-                .iter()
-                .any(|(_, c)| matches!(c, Choice::Link(_))),
-        );
+                .filter_map(|(_, c)| match c {
+                    Choice::Link(r) => Some(*r),
+                    Choice::Mention(_) => None,
+                })
+                .collect();
+            assert!(
+                links.contains(&Relation::BlockedBy) && links.contains(&Relation::Blocks),
+                "{kind:?}: {links:?}"
+            );
+        }
         for kind in [ItemKind::Issue, ItemKind::MergeRequest] {
             let labels: Vec<&str> = choices(kind).iter().map(|(l, _)| *l).collect();
             let mut unique = labels.clone();
@@ -501,7 +513,7 @@ mod tests {
         body.set_cursor(rows[2]);
         assert!(
             !unlink(ItemKind::MergeRequest, &body, &mut cmds),
-            "a merge request holds no stored link to drop"
+            "a merge request holds no stored link to an issue"
         );
         assert!(cmds.is_empty(), "{cmds:?}");
 
@@ -512,11 +524,37 @@ mod tests {
         assert!(
             matches!(
                 cmds.as_slice(),
-                [Cmd::RemoveLink { gid, target_gid }]
+                [Cmd::RemoveLink { gid, target_gid, .. }]
                     if gid == "gid://gitlab/WorkItem/1"
                         && target_gid == "gid://gitlab/WorkItem/7"
             ),
             "{cmds:?}"
         );
+    }
+
+    #[test]
+    fn a_merge_request_drops_only_a_dependency_on_another_merge_request() {
+        let dependency = |relation| {
+            let mut r = related(relation, "gid://gitlab/MergeRequest/9", "9");
+            r.item = ItemRef::merge_request("team/infra", "9");
+            r
+        };
+        let mut mentioned = dependency(Relation::RelatesTo);
+        mentioned.gid = "gid://gitlab/MergeRequest/8".to_string();
+        let issue = related(Relation::Closes, "gid://gitlab/WorkItem/7", "7");
+        for (item, expected) in [
+            (dependency(Relation::BlockedBy), true),
+            (dependency(Relation::Blocks), true),
+            (mentioned, false),
+            (issue, false),
+        ] {
+            assert_eq!(
+                item.is_unlinkable(ItemKind::MergeRequest),
+                expected,
+                "{:?} {:?}",
+                item.relation,
+                item.item.kind
+            );
+        }
     }
 }

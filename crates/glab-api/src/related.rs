@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
+use reqwest::Method;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use glab_core::domain::{ItemKind, ItemRef, RelatedItem, Relation};
 
-use crate::client::{GitLabClient, get_mutation_payload};
+use crate::client::{GitLabClient, PAGE_SIZE, get_mutation_payload, item_path};
 use crate::wire::{Nodes, normalize_state};
 
 impl GitLabClient {
@@ -34,6 +36,71 @@ impl GitLabClient {
             )
             .await?;
         get_mutation_payload(&json, "workItemAddLinkedItems").map(|_| ())
+    }
+
+    /// `relation` is named from `gid`'s side, as for an issue's link.
+    pub async fn add_mr_dependency(
+        &self,
+        gid: &str,
+        target_gid: &str,
+        relation: Relation,
+    ) -> Result<()> {
+        let (blocked, blocking) = order_dependency(gid, target_gid, relation)?;
+        let path = self.find_blocks_path(blocked).await?;
+        let request = self
+            .rest(Method::POST, &path)
+            .query(&[("blocking_merge_request_id", parse_mr_id(blocking)?)]);
+        Self::send::<IgnoredAny>(request).await.map(drop)
+    }
+
+    /// GitLab deletes a dependency by its own id, so the blocked side's list
+    /// is read to find it.
+    pub async fn remove_mr_dependency(
+        &self,
+        gid: &str,
+        target_gid: &str,
+        relation: Relation,
+    ) -> Result<()> {
+        let (blocked, blocking) = order_dependency(gid, target_gid, relation)?;
+        let path = self.find_blocks_path(blocked).await?;
+        let blocking = parse_mr_id(blocking)?;
+        let dependencies = self.list_dependencies(&path).await?;
+        let dependency = dependencies
+            .iter()
+            .find(|d| d.blocking_merge_request.as_ref().map(|m| m.id) == Some(blocking))
+            .with_context(|| format!("{target_gid} is no longer a dependency of {gid}"))?;
+        // 204 with no body, which `send` would fail to parse.
+        self.rest(Method::DELETE, &format!("{path}/{}", dependency.id))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    async fn find_blocks_path(&self, gid: &str) -> Result<String> {
+        let json = self
+            .graphql("mrPath", MR_PATH_QUERY, serde_json::json!({ "id": gid }))
+            .await?;
+        let mr: MergeRequestPath = serde_json::from_value(
+            json.pointer("/data/mergeRequest")
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .with_context(|| format!("no merge request {gid}"))?;
+        Ok(item_path(
+            ItemKind::MergeRequest,
+            &mr.project.full_path,
+            &mr.iid,
+            "blocks",
+        ))
+    }
+
+    async fn list_dependencies(&self, path: &str) -> Result<Vec<MergeRequestDependency>> {
+        Self::fetch(
+            self.rest(Method::GET, path)
+                .query(&[("per_page", PAGE_SIZE)]),
+        )
+        .await
     }
 
     /// GitLab reads this from the description rather than storing a link, so
@@ -140,14 +207,29 @@ impl GitLabClient {
                 serde_json::json!({ "id": gid }),
             )
             .await?;
-        let Some(linked) = json.pointer("/data/mergeRequest/linkedWorkItems") else {
+        let Some(mr) = json.pointer("/data/mergeRequest") else {
             return Ok(Vec::new());
         };
-        let linked: Vec<MrLinkedItem> = serde_json::from_value(linked.clone())
-            .context("failed to deserialize mrRelated linkedWorkItems")?;
-        Ok(linked
+        let mr: MrRelated = serde_json::from_value(mr.clone())
+            .context("failed to deserialize mrRelated mergeRequest")?;
+        let path = |tail| item_path(ItemKind::MergeRequest, &mr.project.full_path, &mr.iid, tail);
+        let (blocks, blockees) = (path("blocks"), path("blockees"));
+        let (blocks, blockees) = tokio::try_join!(
+            self.list_dependencies(&blocks),
+            self.list_dependencies(&blockees),
+        )?;
+        let blocked_by = blocks
+            .into_iter()
+            .filter_map(|d| d.blocking_merge_request?.into_related(Relation::BlockedBy));
+        let blocking = blockees
+            .into_iter()
+            .filter_map(|d| d.blocked_merge_request?.into_related(Relation::Blocks));
+        Ok(mr
+            .linked_work_items
             .into_iter()
             .filter_map(MrLinkedItem::into_related)
+            .chain(blocked_by)
+            .chain(blocking)
             .collect())
     }
 }
@@ -169,6 +251,26 @@ fn mention_line(reference: &str, relation: Relation) -> String {
         _ => "Related to",
     };
     format!("{keyword} {reference}")
+}
+
+/// Answers `(blocked, blocking)`.
+fn order_dependency<'a>(
+    gid: &'a str,
+    target_gid: &'a str,
+    relation: Relation,
+) -> Result<(&'a str, &'a str)> {
+    Ok(match relation {
+        Relation::BlockedBy => (gid, target_gid),
+        Relation::Blocks => (target_gid, gid),
+        other => anyhow::bail!("a merge request cannot be \"{}\" another", other.label()),
+    })
+}
+
+/// REST names a merge request by the number a `MergeRequestID` ends in.
+fn parse_mr_id(gid: &str) -> Result<u64> {
+    gid.strip_prefix("gid://gitlab/MergeRequest/")
+        .and_then(|id| id.parse().ok())
+        .with_context(|| format!("{gid} is not a merge request"))
 }
 
 fn encode_link_type(relation: Relation) -> Result<&'static str> {
@@ -219,6 +321,21 @@ const MENTION_QUERY: &str = r"
     }
 ";
 
+const MR_PATH_QUERY: &str = r"
+    query mrPath($id: MergeRequestID!) {
+        mergeRequest(id: $id) {
+            iid
+            project { fullPath }
+        }
+    }
+";
+
+#[derive(Deserialize)]
+struct MergeRequestPath {
+    iid: String,
+    project: Project,
+}
+
 const MR_GID_QUERY: &str = r"
     query mrGid($path: ID!, $iid: String!) {
         project(fullPath: $path) {
@@ -265,6 +382,8 @@ const ISSUE_RELATED_QUERY: &str = r"
 const MR_RELATED_QUERY: &str = r"
     query mrRelated($id: MergeRequestID!) {
         mergeRequest(id: $id) {
+            iid
+            project { fullPath }
             linkedWorkItems {
                 linkType
                 workItem { id reference(full: true) title state webUrl }
@@ -272,6 +391,50 @@ const MR_RELATED_QUERY: &str = r"
         }
     }
 ";
+
+#[derive(Deserialize)]
+struct MrRelated {
+    iid: String,
+    project: Project,
+    #[serde(rename = "linkedWorkItems")]
+    linked_work_items: Vec<MrLinkedItem>,
+}
+
+/// REST's `API::Entities::MergeRequestDependency`; a side the user cannot
+/// read is left out.
+#[derive(Deserialize)]
+struct MergeRequestDependency {
+    id: u64,
+    blocking_merge_request: Option<MergeRequestBasic>,
+    blocked_merge_request: Option<MergeRequestBasic>,
+}
+
+#[derive(Deserialize)]
+struct MergeRequestBasic {
+    id: u64,
+    title: String,
+    state: String,
+    web_url: String,
+    references: MergeRequestReferences,
+}
+
+#[derive(Deserialize)]
+struct MergeRequestReferences {
+    full: String,
+}
+
+impl MergeRequestBasic {
+    fn into_related(self, relation: Relation) -> Option<RelatedItem> {
+        Some(RelatedItem {
+            relation,
+            gid: format!("gid://gitlab/MergeRequest/{}", self.id),
+            item: ItemRef::from_reference(&self.references.full)?,
+            title: self.title,
+            state: normalize_state(&self.state),
+            web_url: self.web_url,
+        })
+    }
+}
 
 #[derive(Deserialize)]
 struct MrLinkedItem {
@@ -398,7 +561,7 @@ impl RelationWidget {
 #[cfg(test)]
 mod tests {
 
-    use super::{MrLinkedItem, RelationWidget};
+    use super::{MergeRequestDependency, MrLinkedItem, RelationWidget};
     use glab_core::domain::{RelatedItem, Relation};
 
     #[test]
@@ -522,6 +685,54 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_dependency_names_the_merge_request_on_the_other_side_by_gid() {
+        let dependencies: Vec<MergeRequestDependency> = serde_json::from_str(
+            r#"[
+                { "id": 3, "project_id": 1,
+                  "blocking_merge_request": {
+                    "id": 77, "iid": 5, "title": "Land the schema first",
+                    "state": "opened",
+                    "web_url": "https://gitlab.example.com/team/infra/-/merge_requests/5",
+                    "references": { "short": "!5", "full": "team/infra!5" } } },
+                { "id": 4, "project_id": 1 }
+            ]"#,
+        )
+        .expect("the documented shape deserializes");
+
+        let related: Vec<(String, String, Relation)> = dependencies
+            .into_iter()
+            .filter_map(|d| d.blocking_merge_request?.into_related(Relation::BlockedBy))
+            .map(|r| (r.gid, r.item.reference(), r.relation))
+            .collect();
+        assert_eq!(
+            related,
+            vec![(
+                "gid://gitlab/MergeRequest/77".to_string(),
+                "team/infra!5".to_string(),
+                Relation::BlockedBy
+            )],
+            "a blocker the user cannot read is dropped"
+        );
+    }
+
+    #[test]
+    fn a_dependency_is_written_to_the_blocked_side() {
+        const A: &str = "gid://gitlab/MergeRequest/1";
+        const B: &str = "gid://gitlab/MergeRequest/2";
+        assert_eq!(
+            super::order_dependency(A, B, Relation::BlockedBy).unwrap(),
+            (A, B)
+        );
+        assert_eq!(
+            super::order_dependency(A, B, Relation::Blocks).unwrap(),
+            (B, A)
+        );
+        assert!(super::order_dependency(A, B, Relation::Closes).is_err());
+        assert_eq!(super::parse_mr_id(B).unwrap(), 2);
+        assert!(super::parse_mr_id("gid://gitlab/WorkItem/2").is_err());
     }
 
     #[test]

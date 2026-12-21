@@ -176,10 +176,16 @@ impl RelatedItem {
         (self.relation.rank(), !self.is_open())
     }
 
+    /// An issue's stored links are to issues, a merge request's
+    /// dependencies to merge requests; every other relation is derived.
     pub fn is_unlinkable(&self, item_kind: ItemKind) -> bool {
-        item_kind == ItemKind::Issue
-            && self.item.kind == ItemKind::Issue
-            && Relation::LINKABLE.contains(&self.relation)
+        self.item.kind == item_kind
+            && match item_kind {
+                ItemKind::Issue => Relation::LINKABLE.contains(&self.relation),
+                ItemKind::MergeRequest => {
+                    matches!(self.relation, Relation::BlockedBy | Relation::Blocks)
+                }
+            }
     }
 }
 
