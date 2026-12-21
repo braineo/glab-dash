@@ -130,17 +130,20 @@ impl App {
                 self.refresh_related(vec![(kind, gid)], |_, _| async { Ok(()) });
             }
             Cmd::AddLink {
+                kind,
                 gid,
                 target,
                 relation,
             } => {
-                self.refresh_related(
-                    vec![(ItemKind::Issue, gid)],
-                    move |client, gid| async move {
-                        let target = resolve(&client, target).await?;
-                        client.add_link(&gid, &target, relation).await
-                    },
-                );
+                self.refresh_related(vec![(kind, gid)], move |client, gid| async move {
+                    let target = resolve(&client, target).await?;
+                    match kind {
+                        ItemKind::Issue => client.add_link(&gid, &target, relation).await,
+                        ItemKind::MergeRequest => {
+                            client.add_mr_dependency(&gid, &target, relation).await
+                        }
+                    }
+                });
             }
             // The line lands in the merge request, but the issue's own list is
             // GitLab's reading of that same line, so both sides re-read.
@@ -162,11 +165,22 @@ impl App {
                     client.mention_in_mr(&mr, &target, relation).await
                 });
             }
-            Cmd::RemoveLink { gid, target_gid } => {
-                self.refresh_related(
-                    vec![(ItemKind::Issue, gid)],
-                    move |client, gid| async move { client.unlink(&gid, &target_gid).await },
-                );
+            Cmd::RemoveLink {
+                kind,
+                gid,
+                target_gid,
+                relation,
+            } => {
+                self.refresh_related(vec![(kind, gid)], move |client, gid| async move {
+                    match kind {
+                        ItemKind::Issue => client.unlink(&gid, &target_gid).await,
+                        ItemKind::MergeRequest => {
+                            client
+                                .remove_mr_dependency(&gid, &target_gid, relation)
+                                .await
+                        }
+                    }
+                });
             }
             Cmd::SpawnSetStatus {
                 project,

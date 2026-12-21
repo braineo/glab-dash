@@ -65,14 +65,19 @@ pub enum Cmd {
         gid: String,
     },
 
+    /// `kind` is both sides': issues link to issues, merge requests depend
+    /// on merge requests.
     AddLink {
+        kind: ItemKind,
         gid: String,
         target: GidOrRef,
         relation: Relation,
     },
     RemoveLink {
+        kind: ItemKind,
         gid: String,
         target_gid: String,
+        relation: Relation,
     },
 
     MentionInMr {
