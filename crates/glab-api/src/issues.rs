@@ -165,6 +165,22 @@ impl GitLabClient {
             .await
     }
 
+    /// When each of a project's `iids`, 100 at most, last changed.  One
+    /// GitLab no longer has is left out.
+    pub async fn issues_updated_at(
+        &self,
+        project: &str,
+        iids: &[String],
+    ) -> Result<Vec<(ItemRef, chrono::DateTime<chrono::Utc>)>> {
+        let walk = namespace_walk();
+        self.paginate::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, |after| {
+            let mut variables = (walk.variables)(project, None, None, after);
+            variables["iids"] = serde_json::json!(iids);
+            variables
+        })
+        .await
+    }
+
     /// Those of `items` GitLab still has: one deleted, moved, or hidden from
     /// the token is left out.
     pub async fn find_issues(&self, items: &[ItemRef]) -> Result<Vec<Issue>> {

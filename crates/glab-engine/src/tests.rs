@@ -59,6 +59,7 @@ fn select(nodes: &[Value], vars: &Value, path: &str) -> Vec<Value> {
     let mut nodes: Vec<&Value> = nodes.iter().filter(in_project).collect();
     nodes.sort_by_key(|n| updated_at(n));
     if let Some(iids) = vars["iids"].as_array() {
+        assert!(iids.len() <= 100, "GitLab refuses more than 100 iids");
         let named = nodes.into_iter().filter(|n| iids.contains(&n["iid"]));
         return named.cloned().collect();
     }
@@ -304,6 +305,27 @@ fn an_open_issue_no_walk_lists_is_read_again() {
     lab.rt.block_on(lab.engine.refresh()).unwrap();
 
     assert_eq!(lab.state_of(&item).as_deref(), Some("closed"));
+}
+
+#[test]
+fn more_items_than_one_request_may_name_are_all_read() {
+    let lab = Lab::new(None);
+    let issues = (1..=101).map(|iid| Issue {
+        iid: iid.to_string(),
+        reference: format!("x/y#{iid}"),
+        state: "opened".into(),
+        ..Default::default()
+    });
+    lab.engine.upsert(issues.collect());
+    for iid in 1..=101 {
+        let closed = work_item(&format!("x/y#{iid}"), "CLOSED", NOON);
+        lab.gitlab().issues.push(closed);
+    }
+
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
+
+    let store = lab.engine.read();
+    assert!(store.issues().iter().all(|issue| issue.state == "closed"));
 }
 
 #[test]

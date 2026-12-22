@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::{join_all, try_join_all};
-use futures::{StreamExt, stream};
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 
 use glab_api::client::UpdatedAtPage;
@@ -24,8 +24,11 @@ pub(crate) const WALKS: &str = "walks";
 const MR_HISTORY: TimeDelta = TimeDelta::days(365);
 
 /// A walk is one request at a time, so this is the refresh's request
-/// concurrency.
-const WALKS_AT_ONCE: usize = 4;
+/// concurrency.  At 4, a refresh with nothing new spent 5 s on some 80 walks.
+const WALKS_AT_ONCE: usize = 16;
+
+/// GitLab refuses an `iids` argument of more than 100.
+const IIDS_AT_ONCE: usize = 100;
 
 /// One listing GitLab offers of the items a team cares about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,11 +198,11 @@ impl Engine {
             .map(|walk| self.sync_walk(walk))
             .buffer_unordered(WALKS_AT_ONCE)
             .collect::<Vec<_>>();
-        let (synced, meta) = tokio::join!(synced, self.sync_meta());
+        let (synced, meta, unlisted) = tokio::join!(synced, self.sync_meta(), self.sync_unlisted());
         // Each walk keeps what it got, so one failing does not stop the rest.
         synced.into_iter().collect::<Result<()>>()?;
         meta?;
-        self.sync_unlisted().await?;
+        unlisted?;
         self.sync_iteration_added().await;
         Ok(())
     }
@@ -261,6 +264,14 @@ impl Engine {
     /// Reads `items` in full and stores them.  Returns those GitLab still
     /// has.
     pub(crate) async fn read_items(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
+        let mut found = HashSet::new();
+        for batch in items.chunks(IIDS_AT_ONCE) {
+            found.extend(self.read_batch(batch).await?);
+        }
+        Ok(found)
+    }
+
+    async fn read_batch(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
         let of = |kind| -> Vec<ItemRef> {
             let of_kind = items.iter().filter(|item| item.kind == kind);
             of_kind.cloned().collect()
@@ -298,18 +309,35 @@ impl Engine {
     /// lists them, and that walk goes quiet about one the moment it is
     /// unassigned.
     async fn sync_unlisted(&self) -> Result<()> {
-        let unlisted: Vec<ItemRef> = {
+        let mut iids = HashMap::<String, Vec<String>>::new();
+        for issue in self.read().issues().iter().filter(|i| i.is_open()) {
+            let project = issue.project_path();
+            if !self.0.config.is_tracking_project(project) {
+                let iids = iids.entry(project.to_string()).or_default();
+                iids.push(issue.iid.clone());
+            }
+        }
+        let mut batches = Vec::new();
+        for (project, iids) in iids {
+            for iids in iids.chunks(IIDS_AT_ONCE) {
+                let (client, project, iids) =
+                    (self.0.client.clone(), project.clone(), iids.to_vec());
+                batches.push(async move { client.issues_updated_at(&project, &iids).await });
+            }
+        }
+        let listed: Vec<_> = stream::iter(batches)
+            .buffer_unordered(WALKS_AT_ONCE)
+            .try_collect()
+            .await?;
+        let behind: Vec<ItemRef> = {
             let store = self.read();
-            let open = store.issues().iter().filter(|i| i.is_open());
-            open.filter(|i| !self.0.config.is_tracking_project(i.project_path()))
-                .map(|i| i.item_ref())
-                .collect()
+            let listed = listed.into_iter().flatten();
+            let behind = listed.filter(|(item, updated_at)| store.is_behind(item, *updated_at));
+            behind.map(|(item, _)| item).collect()
         };
-        self.read_items(&unlisted).await.map(drop)
+        self.read_items(&behind).await.map(drop)
     }
 
-    /// Labels and statuses are best effort; a group whose iterations cannot
-    /// be read fails the refresh.
     async fn sync_meta(&self) -> Result<()> {
         let client = &self.0.client;
         let projects = self.0.config.all_tracking_projects();
