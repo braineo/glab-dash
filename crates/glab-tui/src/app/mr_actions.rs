@@ -5,6 +5,7 @@ use glab_core::domain::{Item, ItemKind, MergeRequest, ProjectLabel, User};
 
 use crate::cmd::{Cmd, EventResult};
 use crate::keybindings::KeyAction;
+use crate::script::ScriptItem;
 
 use super::item_actions;
 use super::{AppCtx, AppData, AsyncMsg, Overlay, UiState};
@@ -20,6 +21,7 @@ binding_group! {
         ('a') => EditAssignee | "a" "Set assignee",
         ('c') => Comment | "c" "Add comment",
         ('o') => OpenBrowser | "o" "Open in browser",
+        ('O') => OpenWith | "O" "Open with…",
     }
 }
 
@@ -43,6 +45,7 @@ pub fn handle_action_key(
         KeyAction::Merge => confirm(mr, ui, "Merge", Some("merged"), |project, iid| {
             Cmd::SpawnMergeMr { project, iid }
         }),
+        KeyAction::OpenWith => item_actions::open_with(ScriptItem::from_mr(mr), ctx, ui),
         _ => return item_actions::handle_key(action, mr, ctx, data, ui),
     }
     EventResult::Consumed

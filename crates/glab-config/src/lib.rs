@@ -1,23 +1,27 @@
-//! `config.toml`, deserialized straight into the domain's own types.  There is
-//! no second, stringly-typed shape to convert from.
+//! `config.lua`: a Lua chunk that returns the settings table, deserialized
+//! straight into the domain's own types.  There is no second, stringly-typed
+//! shape to convert from.
 
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use glab_core::filter::FilterCondition;
 use glab_core::kanban::KanbanColumn;
 use glab_core::sort::SortSpec;
 use glab_core::sort::label_order::LabelOrders;
 use glab_core::team::{Scope, Team};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub gitlab_url: String,
     pub token: String,
+    /// Empty until filled from the token's owner at startup.
+    #[serde(default)]
     pub me: String,
     #[serde(default = "default_refresh")]
     pub refresh_interval_secs: u64,
@@ -31,9 +35,6 @@ pub struct Config {
     pub label_sort_orders: LabelOrders,
     #[serde(default)]
     pub kanban_columns: Vec<KanbanColumn>,
-    /// A Lua chunk returning `function(note) -> boolean`.
-    #[serde(default)]
-    pub hide_comment: Option<String>,
 }
 
 fn default_refresh() -> u64 {
@@ -59,19 +60,29 @@ pub struct SortPreset {
     pub specs: Vec<SortSpec>,
 }
 
+/// Written where the config should be when there is none, for the user to
+/// edit.
+pub const EXAMPLE: &str = include_str!("../config.example.lua");
+
+/// The table's one key that is not data: `function(note) -> boolean`, kept
+/// out of [`Config`] because it lives only as long as the `Lua` it came from.
+pub const HIDE_COMMENT: &str = "hide_comment";
+
 impl Config {
-    pub fn load() -> Result<Self> {
+    /// Runs the file in `lua`, whose globals (`glab`) the caller has already
+    /// set up, with `require` looking beside it first.
+    pub fn load(lua: &Lua) -> Result<(Self, Option<Function>)> {
         let path = config_path()?;
         if !path.exists() {
             anyhow::bail!(
-                "Config file not found at {}.\nCreate it with gitlab_url, token, me, tracking_projects, and teams.",
+                "Config file not found at {}.\nCreate it with gitlab_url, token, me and teams.",
                 path.display()
             );
         }
-        let contents = std::fs::read_to_string(&path)
+        let src = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read config at {}", path.display()))?;
-        let mut config: Config =
-            toml::from_str(&contents).context("Failed to parse config TOML")?;
+        prepend_require_path(lua, &path)?;
+        let (mut config, hide_comment) = Self::evaluate(lua, &src, &path.display().to_string())?;
 
         if let Ok(url) = std::env::var("GITLAB_URL") {
             config.gitlab_url = url;
@@ -86,7 +97,26 @@ impl Config {
             anyhow::bail!("team '{}' has no tracking_projects", team.name);
         }
 
-        Ok(config)
+        Ok((config, hide_comment))
+    }
+
+    /// `name` is what Lua's error messages call the chunk.
+    pub fn evaluate(lua: &Lua, src: &str, name: &str) -> Result<(Self, Option<Function>)> {
+        let table: Table = lua
+            .load(src)
+            .set_name(name)
+            .eval()
+            .map_err(|e| anyhow!("{e}"))?;
+        let hide_comment: Option<Function> = table
+            .get(HIDE_COMMENT)
+            .map_err(|e| anyhow!("{HIDE_COMMENT} must be a function(note): {e}"))?;
+        table
+            .set(HIDE_COMMENT, Value::Nil)
+            .map_err(|e| anyhow!("{e}"))?;
+        let config = lua
+            .from_value(Value::Table(table))
+            .map_err(|e| anyhow!("{name}: {e}"))?;
+        Ok((config, hide_comment))
     }
 
     pub fn is_tracking_project(&self, path: &str) -> bool {
@@ -172,5 +202,25 @@ pub fn config_path() -> Result<PathBuf> {
         return Ok(PathBuf::from(p));
     }
     let config_dir = dirs::config_dir().context("Could not determine config directory")?;
-    Ok(config_dir.join("glab-dash").join("config.toml"))
+    Ok(config_dir.join("glab-dash").join("config.lua"))
+}
+
+pub fn write_example(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("Failed to create {}", dir.display()))?;
+    }
+    std::fs::write(path, EXAMPLE).with_context(|| format!("Failed to write {}", path.display()))
+}
+
+fn prepend_require_path(lua: &Lua, config: &Path) -> Result<()> {
+    let Some(dir) = config.parent() else {
+        return Ok(());
+    };
+    let package: Table = lua.globals().get("package").map_err(|e| anyhow!("{e}"))?;
+    let old: String = package.get("path").map_err(|e| anyhow!("{e}"))?;
+    let dir = dir.display();
+    package
+        .set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{old}"))
+        .map_err(|e| anyhow!("{e}"))
 }

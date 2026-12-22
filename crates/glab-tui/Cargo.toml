@@ -16,6 +16,7 @@ glab-api.workspace = true
 glab-config.workspace = true
 glab-core.workspace = true
 fuzzy-matcher.workspace = true
+mlua.workspace = true
 open.workspace = true
 palette.workspace = true
 ratatui.workspace = true
@@ -29,3 +30,6 @@ tui-textarea.workspace = true
 two-face.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

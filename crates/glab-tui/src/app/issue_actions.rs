@@ -22,6 +22,7 @@ binding_group! {
         ('c') => Comment | "c" "Add comment",
         ('i') => MoveIteration | "i" "Move to iteration",
         ('o') => OpenBrowser | "o" "Open in browser",
+        ('O') => OpenWith | "O" "Open with…",
     }
 }
 
