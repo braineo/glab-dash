@@ -1106,6 +1106,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "glab-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "glab-api",
+ "glab-config",
+ "glab-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "glab-store"
 version = "0.1.0"
 dependencies = [

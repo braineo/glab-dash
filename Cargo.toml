@@ -4,6 +4,7 @@ members = [
     "crates/glab-config",
     "crates/glab-core",
     "crates/glab-dash",
+    "crates/glab-engine",
     "crates/glab-store",
     "crates/glab-tui",
 ]
