@@ -174,11 +174,9 @@ pub fn create_lua(tx: UnboundedSender<AsyncMsg>) -> mlua::Result<Lua> {
     Ok(lua)
 }
 
-/// stdin is /dev/null: the TUI owns the terminal.
-///
-/// ponytail: the child still shares the controlling tty, so a git that prompts
-/// for a password writes over the screen.  `setsid` in a `pre_exec` if that
-/// bites; until then set `GIT_TERMINAL_PROMPT=0` in the script.
+/// stdin is /dev/null and the child has no controlling terminal: the TUI owns
+/// the screen, so a git or ssh that would prompt for a password fails instead
+/// of writing over it.
 fn build_command(argv: &[String], opts: Option<&Table>) -> mlua::Result<Command> {
     let (program, rest) = argv
         .split_first()
@@ -192,10 +190,18 @@ fn build_command(argv: &[String], opts: Option<&Table>) -> mlua::Result<Command>
     {
         cmd.current_dir(cwd);
     }
-    // Out of the TUI's process group, so a signal meant for glab-dash does
-    // not take the launched editor down with it.
+    // A session of its own drops the controlling terminal, so `/dev/tty`
+    // cannot be opened, and keeps signals meant for glab-dash from the child.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // SAFETY: setsid is async-signal-safe and touches no memory of ours.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     Ok(cmd)
 }
 
@@ -239,6 +245,20 @@ mod tests {
             source_branch: Some("feature".into()),
             target_branch: Some("main".into()),
         }
+    }
+
+    /// Meaningful only when the tests themselves have a terminal: run them
+    /// under `script -qc 'cargo test' /dev/null` to see it fail without setsid.
+    #[tokio::test]
+    async fn a_command_cannot_reach_the_terminal() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let lua = create_lua(tx).unwrap();
+        let run: Function = lua
+            .load(r#"function() return glab.run({ "sh", "-c", "(: </dev/tty) 2>/dev/null && echo tty || echo none" }) end"#)
+            .eval()
+            .unwrap();
+        let (_, out): (bool, String) = run.call_async(()).await.unwrap();
+        assert_eq!(out.trim(), "none");
     }
 
     #[tokio::test]

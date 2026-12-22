@@ -53,23 +53,33 @@ Or set `GLAB_DASH_CONFIG` to use a config file at a custom path.
 registers with `glab.opener`:
 
 ```lua
-local function worktree(item)
+local function git(dir, ...)
+  return glab.run({ "git", "-C", dir, ... })
+end
+
+-- The clone itself, switched to the MR's branch, unless it has changes;
+-- then a worktree under `.worktree/`, which an earlier open may have made.
+local function checkout(item)
   local repo = os.getenv("HOME") .. "/src/" .. item.project
-  local wt = repo .. "/.worktrees/mr-" .. item.iid
-  local ok, _, err = glab.run({ "git", "-C", repo, "fetch", "origin",
-                                "refs/merge-requests/" .. item.iid .. "/head" })
+  if item.kind ~= "merge_request" then return repo end
+  local wt = repo .. "/.worktree/mr-" .. item.iid
+  if glab.run({ "test", "-d", wt }) then return wt end
+  local ok, _, err = git(repo, "fetch", "origin", item.source_branch)
   if not ok then error(err) end
-  glab.run({ "git", "-C", repo, "worktree", "add", "--detach", wt, "FETCH_HEAD" })
+  local _, changes = git(repo, "status", "--porcelain", "--untracked-files=no")
+  if changes == "" and git(repo, "switch", item.source_branch) then return repo end
+  ok, _, err = git(repo, "worktree", "add", wt, item.source_branch)
+  if not ok then error(err) end
   return wt
 end
 
 glab.opener("magit", function(item)
-  glab.spawn({ "emacsclient", "-n", "--eval", ("(magit-status %q)"):format(worktree(item)) })
+  glab.spawn({ "emacsclient", "-n", "--eval", ("(magit-status %q)"):format(checkout(item)) })
 end)
 
 glab.opener("claude desktop", function(item)
   local open = glab.os == "macos" and "open" or "xdg-open"
-  glab.spawn({ open, "claude://code/new?folder=" .. worktree(item) })
+  glab.spawn({ open, "claude://code/new?folder=" .. checkout(item) })
 end)
 
 return { --[[ settings ]] }
@@ -89,8 +99,9 @@ return { --[[ settings ]] }
 
 Openers run on the UI thread, as wezterm's event handlers do: `glab.run` yields
 while its command runs, but `io.popen` and `os.execute` freeze the UI until
-they return. Commands get no stdin and run outside the TUI's process group; set
-`GIT_TERMINAL_PROMPT=0` so git never prompts over the screen.
+they return. Commands run in a session of their own, with no stdin and no
+terminal: a git or ssh that would ask for a password fails with an error instead
+of writing over the screen, and closing glab-dash's terminal leaves them running.
 
 ### Saved filters
 

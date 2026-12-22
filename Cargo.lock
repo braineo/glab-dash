@@ -1133,6 +1133,7 @@ dependencies = [
  "glab-config",
  "glab-core",
  "glab-store",
+ "libc",
  "mlua",
  "open",
  "palette",
