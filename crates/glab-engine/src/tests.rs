@@ -31,7 +31,8 @@ struct Gitlab {
     asked: Vec<(&'static str, Value)>,
 }
 
-const QUERIES: [&str; 6] = [
+const QUERIES: [&str; 7] = [
+    "mergeRequestUpdate",
     "listWorkItems",
     "listAssignedIssues",
     "listProjectMrs",
@@ -103,6 +104,13 @@ impl Respond for Fake {
             "listProjectMrs" => {
                 let mrs = select(&gitlab.mrs, vars, "projectPath");
                 json!({ "project": { "mergeRequests": page(&mrs) } })
+            }
+            "mergeRequestUpdate" => {
+                let iid = &vars["input"]["iid"];
+                let mr = gitlab.mrs.iter_mut().find(|mr| mr["iid"] == *iid).unwrap();
+                mr["state"] = json!("closed");
+                mr["updatedAt"] = json!(LATER);
+                json!({ "mergeRequestUpdate": { "errors": [], "mergeRequest": mr } })
             }
             "listAssignedIssues" => json!({ "issues": page(&[]) }),
             "listUserMrs" => json!({ "user": { "authoredMergeRequests": page(&[]) } }),
@@ -189,14 +197,31 @@ impl Lab {
 
     fn state_of(&self, item: &ItemRef) -> Option<String> {
         let store = self.engine.read();
-        match item.kind {
-            ItemKind::Issue => store.find_issue(item).map(|i| i.state.clone()),
-            ItemKind::MergeRequest => store.find_mr(item).map(|m| m.state.clone()),
-        }
+        store.find(item).map(|found| found.state().to_string())
     }
 }
 
 const NOON: &str = "2026-01-01T12:00:00Z";
+const LATER: &str = "2026-01-01T13:00:00Z";
+
+impl Lab {
+    /// `g/p!5`, open, as GitLab has it and as the engine stored it.
+    fn with_a_merge_request() -> (Self, ItemRef) {
+        let lab = Self::new(None);
+        let node = mr_node("5", "opened", NOON);
+        lab.engine.upsert(vec![
+            serde_json::from_value::<MergeRequest>(node.clone()).unwrap(),
+        ]);
+        lab.gitlab().mrs.push(node);
+        (lab, ItemRef::merge_request("g/p", "5"))
+    }
+
+    fn stored_mr_state(&self) -> String {
+        let stored: Vec<MergeRequest> =
+            self.engine.db().load_items(ItemKind::MergeRequest).unwrap();
+        stored[0].state.clone()
+    }
+}
 
 #[test]
 fn an_edit_is_shown_and_never_stored() {
@@ -237,7 +262,7 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
     let failed = lab.rt.block_on(lab.engine.refresh());
 
     assert!(failed.is_err());
-    assert!(lab.engine.read().status().last_error.is_some());
+    assert!(lab.engine.read().sync_status().last_error.is_some());
     let issue = ItemRef::issue("g/p", "1");
     assert_eq!(lab.state_of(&issue).as_deref(), Some("opened"));
     assert_eq!(lab.state_of(&ItemRef::merge_request("g/p", "5")), None);
@@ -246,7 +271,7 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
     lab.gitlab().asked.clear();
     lab.rt.block_on(lab.engine.refresh()).unwrap();
 
-    assert!(lab.engine.read().status().last_error.is_none());
+    assert!(lab.engine.read().sync_status().last_error.is_none());
     assert_eq!(
         lab.state_of(&ItemRef::merge_request("g/p", "5")).as_deref(),
         Some("opened")
@@ -331,17 +356,65 @@ fn iterations_are_kept_for_every_teams_group() {
     assert_eq!(store.find_current_iteration("two").unwrap().id, "i2");
 }
 
+#[test]
+fn a_confirmed_edit_leaves_the_servers_copy() {
+    let (lab, item) = Lab::with_a_merge_request();
+
+    lab.rt.block_on(lab.engine.close(&item)).unwrap();
+
+    let store = lab.engine.read();
+    let mr = store.find_mr(&item).unwrap();
+    assert_eq!(mr.state, "closed");
+    assert_eq!(mr.updated_at, LATER.parse::<DateTime<Utc>>().unwrap());
+    assert_eq!(lab.stored_mr_state(), "closed");
+}
+
+#[test]
+fn a_refused_edit_leaves_the_item_as_it_was() {
+    let (lab, item) = Lab::with_a_merge_request();
+    lab.gitlab().broken = Some("mergeRequestUpdate");
+
+    let refused = lab.rt.block_on(lab.engine.close(&item));
+
+    assert!(refused.is_err());
+    assert_eq!(lab.state_of(&item).as_deref(), Some("opened"));
+    assert_eq!(lab.stored_mr_state(), "opened");
+}
+
+#[test]
+fn an_approval_reads_that_merge_request_again() {
+    let (lab, item) = Lab::with_a_merge_request();
+    {
+        let mut gitlab = lab.gitlab();
+        gitlab.mrs[0]["detailedMergeStatus"] = json!("MERGEABLE");
+        gitlab.mrs[0]["updatedAt"] = json!(LATER);
+    }
+
+    lab.rt.block_on(lab.engine.approve(&item)).unwrap();
+
+    let merge_status = lab
+        .engine
+        .read()
+        .find_mr(&item)
+        .unwrap()
+        .detailed_merge_status
+        .clone();
+    assert_eq!(merge_status.as_deref(), Some("mergeable"));
+    let gitlab = lab.gitlab();
+    assert_eq!(gitlab.asked.len(), 1);
+    assert_eq!(gitlab.asked[0].1["iids"], json!(["5"]));
+}
+
 /// What a gpui host needs: no tokio context on the awaiting thread.
 #[test]
 fn a_call_and_a_tick_can_be_awaited_from_any_executor() {
-    let lab = Lab::new(None);
-    lab.gitlab().issues.push(work_item("g/p#1", "OPEN", NOON));
+    let (lab, item) = Lab::with_a_merge_request();
     let mut ticks = lab.engine.subscribe();
 
     futures::executor::block_on(async {
-        lab.engine.refresh().await.unwrap();
+        lab.engine.close(&item).await.unwrap();
         ticks.changed().await.unwrap();
     });
 
-    assert_eq!(lab.engine.read().issues().len(), 1);
+    assert_eq!(lab.state_of(&item).as_deref(), Some("closed"));
 }

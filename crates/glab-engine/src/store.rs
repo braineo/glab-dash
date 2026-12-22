@@ -264,6 +264,13 @@ impl Store {
         self.mrs.find(item)
     }
 
+    pub fn find(&self, item: &ItemRef) -> Option<&dyn Item> {
+        match item.kind {
+            ItemKind::Issue => self.issues.find(item).map(|i| &**i as &dyn Item),
+            ItemKind::MergeRequest => self.mrs.find(item).map(|m| &**m as &dyn Item),
+        }
+    }
+
     /// Every project's, each once.
     pub fn labels(&self) -> &[ProjectLabel] {
         &self.all_labels
@@ -307,7 +314,7 @@ impl Store {
         self.related.get(item).map_or(&[], Vec::as_slice)
     }
 
-    pub fn status(&self) -> &SyncStatus {
+    pub fn sync_status(&self) -> &SyncStatus {
         &self.status
     }
 
@@ -442,7 +449,7 @@ impl Store {
         self.revisions.details += 1;
     }
 
-    pub(crate) fn set_status(&mut self, change: impl FnOnce(&mut SyncStatus)) {
+    pub(crate) fn set_sync_status(&mut self, change: impl FnOnce(&mut SyncStatus)) {
         change(&mut self.status);
         self.revisions.status += 1;
     }

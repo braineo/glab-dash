@@ -168,8 +168,8 @@ impl Engine {
         });
     }
 
-    fn set_status(&self, change: impl FnOnce(&mut SyncStatus)) {
-        self.write(|store| store.set_status(change));
+    fn set_sync_status(&self, change: impl FnOnce(&mut SyncStatus)) {
+        self.write(|store| store.set_sync_status(change));
     }
 
     async fn refresh_now(&self) -> Result<()> {
@@ -177,11 +177,11 @@ impl Engine {
             return Ok(());
         };
         let started = Instant::now();
-        self.set_status(|s| s.refreshing = true);
+        self.set_sync_status(|s| s.refreshing = true);
         let result = self.sync_all().await;
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
         tracing::info!(ms = started.elapsed().as_millis(), error, "refresh");
-        self.set_status(|s| {
+        self.set_sync_status(|s| {
             s.refreshing = false;
             if error.is_none() {
                 s.last_refresh = Some((Utc::now(), started.elapsed()));
@@ -252,7 +252,7 @@ impl Engine {
                 crate::log_failure(WALKS, self.db().set_kv(WALKS, &*walks));
                 walks.iter().filter(|w| w.caught_up).count()
             };
-            self.set_status(|s| s.walks.0 = caught_up);
+            self.set_sync_status(|s| s.walks.0 = caught_up);
             match next {
                 Some(next) => cursor = Some(next),
                 None => return Ok(()),
@@ -262,7 +262,7 @@ impl Engine {
 
     /// Reads `items` in full and stores them.  Returns those GitLab still
     /// has.
-    async fn read_items(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
+    pub(crate) async fn read_items(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
         let of = |kind| -> Vec<ItemRef> {
             let of_kind = items.iter().filter(|item| item.kind == kind);
             of_kind.cloned().collect()
@@ -376,13 +376,13 @@ impl Engine {
         if asked.is_empty() {
             return;
         }
-        self.set_status(|s| s.iteration_added_pending = true);
+        self.set_sync_status(|s| s.iteration_added_pending = true);
         for (iteration, items) in asked {
             if let Ok(dates) = self.0.client.fetch_iteration_added_dates_batch(items).await {
                 self.write_meta(|store| store.add_iteration_added(&iteration, dates));
             }
         }
-        self.set_status(|s| s.iteration_added_pending = false);
+        self.set_sync_status(|s| s.iteration_added_pending = false);
     }
 
     async fn recheck_now(&self) -> Result<()> {
@@ -390,11 +390,11 @@ impl Engine {
             return Ok(());
         };
         let started = Instant::now();
-        self.set_status(|s| s.rechecking = true);
+        self.set_sync_status(|s| s.rechecking = true);
         let result = self.recheck().await;
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
         tracing::info!(ms = started.elapsed().as_millis(), error, "recheck");
-        self.set_status(|s| {
+        self.set_sync_status(|s| {
             s.rechecking = false;
             s.last_error = error;
         });

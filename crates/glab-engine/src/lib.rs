@@ -6,12 +6,8 @@
 //! returns its own `Result`.  The engine does its work on the tokio runtime
 //! it was opened with, so its futures can be awaited from any executor.
 
-#![expect(
-    dead_code,
-    reason = "sync and the mutations arrive in the next commits"
-)]
-
 mod db;
+mod mutate;
 mod store;
 mod sync;
 
@@ -83,7 +79,7 @@ impl Engine {
         }
         let stored: Vec<WalkSync> = db.get_kv(WALKS)?.unwrap_or_default();
         let walks = sync::list_walks(&config, &stored);
-        store.set_status(|s| s.walks = (0, walks.len()));
+        store.set_sync_status(|s| s.walks = (0, walks.len()));
         Ok(Self(Arc::new(Inner {
             config,
             client,
