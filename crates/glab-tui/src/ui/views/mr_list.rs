@@ -4,6 +4,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use std::sync::Arc;
 
 use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
@@ -33,7 +34,7 @@ impl MrListState {
 
     pub fn apply_filters(
         &mut self,
-        mrs: &[MergeRequest],
+        mrs: &[Arc<MergeRequest>],
         scope: Scope,
         label_orders: &LabelOrders,
     ) {
@@ -60,7 +61,7 @@ impl MrListState {
         self.list.restore(mrs, anchor.as_deref());
     }
 
-    pub fn selected_mr<'a>(&self, mrs: &'a [MergeRequest]) -> Option<&'a MergeRequest> {
+    pub fn selected_mr<'a>(&self, mrs: &'a [Arc<MergeRequest>]) -> Option<&'a Arc<MergeRequest>> {
         self.list.selected_item(mrs)
     }
 }
@@ -69,7 +70,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     state: &mut MrListState,
-    mrs: &[MergeRequest],
+    mrs: &[Arc<MergeRequest>],
     ctx: &crate::ui::RenderCtx<'_>,
 ) {
     let label_colors = ctx.label_colors;

@@ -13,7 +13,7 @@ use crate::client::{
     GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids,
     select_updated_at, state_value,
 };
-use crate::wire::{RootIssuesQuery, UpdatedAtQuery, WorkItem, WorkItemsQuery};
+use crate::wire::{UpdatedAtQuery, WorkItem, WorkItemsQuery};
 
 /// Deserialized straight into [`glab_core::domain::Issue`].
 const ISSUE_FIELDS: &str = r"
@@ -154,31 +154,8 @@ fn assigned_walk() -> IssueWalk {
 }
 
 impl GitLabClient {
-    /// Walks each namespace's descendant projects too.  `updated_after` is an
-    /// ISO 8601 timestamp restricting the walk to issues touched since.
-    pub async fn list_namespace_issues(
-        &self,
-        namespaces: &[String],
-        state: Option<IssueState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<Issue>> {
-        self.walk_issues::<WorkItemsQuery>(namespace_walk(), namespaces, state, updated_after)
-            .await
-    }
-
-    /// Instance-wide, so the caller decides which projects' results to keep.
-    pub async fn list_assigned_issues(
-        &self,
-        members: &[String],
-        state: Option<IssueState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<Issue>> {
-        self.walk_issues::<RootIssuesQuery>(assigned_walk(), members, state, updated_after)
-            .await
-    }
-
-    /// One page of what [`list_namespace_issues`](Self::list_namespace_issues)
-    /// walks for one namespace.
+    /// One page of a namespace's issues, its descendant projects' included.
+    /// `updated_after` is an ISO 8601 timestamp.
     pub async fn namespace_issues_updated_at_page(
         &self,
         namespace: &str,
@@ -192,8 +169,8 @@ impl GitLabClient {
             .await
     }
 
-    /// One page of what [`list_assigned_issues`](Self::list_assigned_issues)
-    /// walks for one member.
+    /// One page of a member's issues.  Instance-wide, so the caller decides
+    /// which projects' results to keep.
     pub async fn assigned_issues_updated_at_page(
         &self,
         member: &str,
@@ -224,28 +201,6 @@ impl GitLabClient {
                 variables["iids"] = serde_json::json!(iids[project]);
                 variables
             },
-        )
-        .await
-    }
-
-    async fn walk_issues<D>(
-        &self,
-        walk: IssueWalk,
-        keys: &[String],
-        state: Option<IssueState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<Issue>>
-    where
-        D: serde::de::DeserializeOwned + crate::wire::Paged<Issue> + Send,
-    {
-        let updated_after = updated_after.map(str::to_string);
-        let variables = walk.variables;
-        self.walk_each::<Issue, D>(
-            walk.op,
-            walk.query,
-            keys,
-            |i| &i.id,
-            move |key, after| variables(key, state, updated_after.as_deref(), after),
         )
         .await
     }

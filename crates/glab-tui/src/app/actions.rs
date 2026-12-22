@@ -1,189 +1,104 @@
-use glab_core::domain::ItemKind;
-use glab_core::domain::{Issue, Item, MergeRequest, StatusValue};
+use glab_core::domain::{ItemKind, ItemRef, RelatedItem};
 
+use crate::ui::components::input::CommentTarget;
 use crate::ui::components::related;
 
-use super::issue_actions;
-use super::item_actions;
-use super::mr_actions;
-use super::{App, FocusedItem, Overlay, View};
+use super::{App, Overlay, View};
 
 impl App {
-    pub(super) fn set_issue_status(
-        &mut self,
-        project: &str,
-        issue_id: &str,
-        iid: &str,
-        status_name: &str,
-    ) {
-        let status = self
-            .data
-            .work_item_statuses
-            .get(project)
-            .and_then(|statuses| statuses.iter().find(|s| s.name == status_name));
-
-        let Some(status) = status else {
-            self.show_error(format!("Status '{status_name}' not found"));
-            return;
-        };
-
-        let status_id = status.id.clone();
-        let status_category = status.category.clone();
-
-        if let Some(pos) = self
-            .data
-            .issues
-            .iter()
-            .position(|e| e.iid == iid && e.project_path() == project)
-        {
-            self.data.issues[pos].status = Some(StatusValue {
-                name: status_name.to_string(),
-                category: status_category,
-            });
-            self.ui.dirty.issues = true;
-            let id = self.data.issues[pos].id.clone();
-            self.ui
-                .pending_cmds
-                .push(crate::cmd::Cmd::PersistIssues(vec![id]));
-        }
-        self.ui.pending_cmds.push(crate::cmd::Cmd::SpawnSetStatus {
-            project: project.to_string(),
-            issue_id: issue_id.to_string(),
-            iid: iid.to_string(),
-            status_id,
-            status_display: status_name.to_string(),
-        });
-    }
-
     pub(super) fn show_error(&mut self, msg: String) {
         self.ui.error = Some(msg.clone());
         self.ui.overlay = Overlay::Error(msg);
     }
 
-    pub(super) fn handle_label_editor_result(&mut self, labels: &[String]) {
-        for label in labels {
-            *self.data.label_usage.entry(label.clone()).or_insert(0) += 1;
+    /// How a call the user made ended.
+    pub fn show_result(&mut self, result: anyhow::Result<()>) {
+        self.ui.loading = false;
+        match result {
+            Ok(()) => self.ui.error = None,
+            Err(e) => self.show_error(format!("{e:#}")),
         }
-        self.dispatch_update_labels(labels);
-        self.ui
-            .pending_cmds
-            .push(crate::cmd::Cmd::PersistLabelUsage);
     }
 
-    pub(super) fn dispatch_update_labels(&mut self, labels: &[String]) {
-        match self.ui.focused.clone() {
-            Some(FocusedItem::Issue { id, .. }) => {
-                if let Some(issue) = self.data.issues.iter_mut().find(|i| i.id == id) {
-                    issue_actions::update_labels(
-                        issue,
-                        labels,
-                        &self.data.labels,
-                        &self.ctx,
-                        &mut self.ui,
-                    );
-                }
-            }
-            Some(FocusedItem::Mr { project, iid }) => {
-                if let Some(pos) = super::mr_position(&self.data, &project, &iid) {
-                    let mr = &mut self.data.mrs[pos];
-                    mr_actions::update_labels(
-                        mr,
-                        labels,
-                        &self.data.labels,
-                        &self.ctx,
-                        &mut self.ui,
-                    );
-                }
-            }
-            None => {}
+    pub(super) fn handle_label_editor_result(&mut self, labels: &[String]) {
+        for label in labels {
+            *self.ui.label_usage.entry(label.clone()).or_insert(0) += 1;
+        }
+        let engine = &self.ctx.engine;
+        engine.set_pref("label_usage", &self.ui.label_usage);
+        if let Some(item) = &self.ui.focused {
+            self.ctx.report(engine.set_labels(item, labels.to_vec()));
         }
     }
 
     pub(super) fn dispatch_update_assignee(&mut self, username: &str) {
-        match self.ui.focused.clone() {
-            Some(FocusedItem::Issue { id, .. }) => {
-                if let Some(issue) = self.data.issues.iter_mut().find(|i| i.id == id) {
-                    issue_actions::update_assignee(issue, username, &self.ctx, &mut self.ui);
-                }
-            }
-            Some(FocusedItem::Mr { project, iid }) => {
-                if let Some(pos) = super::mr_position(&self.data, &project, &iid) {
-                    let mr = &mut self.data.mrs[pos];
-                    mr_actions::update_assignee(mr, username, &self.ctx, &mut self.ui);
-                }
-            }
-            None => {}
+        if let Some(item) = &self.ui.focused {
+            self.ctx
+                .report(self.ctx.engine.set_assignee(item, username));
         }
     }
 
-    pub(super) fn dispatch_submit_comment(
-        &mut self,
-        body: &str,
-        target: crate::ui::components::input::CommentTarget,
-    ) {
-        if let Some(focused) = self.ui.focused.clone() {
-            item_actions::submit_comment(
-                &focused.item_ref(),
-                body,
-                target,
-                &self.ctx,
-                &mut self.ui,
-            );
-        }
-    }
-
-    pub(super) fn current_detail_issue(&self) -> Option<&Issue> {
-        self.ui.views.issue_detail.item.as_ref()
-    }
-
-    pub(super) fn current_detail_mr(&self) -> Option<&MergeRequest> {
-        self.ui.views.mr_detail.item.as_ref()
+    pub(super) fn dispatch_submit_comment(&mut self, body: String, target: CommentTarget) {
+        let Some(item) = &self.ui.focused else {
+            return;
+        };
+        let engine = &self.ctx.engine;
+        self.ui.loading = true;
+        self.ctx.report(match target {
+            CommentTarget::Reply(discussion) => engine.reply_to_discussion(item, discussion, body),
+            CommentTarget::NewThread => engine.create_thread(item, body),
+            CommentTarget::Edit(note) => engine.update_note(item, note, body),
+        });
     }
 
     pub(super) fn action_open_detail(&mut self) {
-        match self.ui.focused.clone() {
-            Some(FocusedItem::Issue { id, .. }) => {
-                let Some(issue) = super::issue_by_id(&self.data, &id).cloned() else {
-                    return;
+        if let Some(item) = self.ui.focused.clone() {
+            self.open_detail(&item);
+        }
+    }
+
+    /// False for an item the store does not hold.
+    fn open_detail(&mut self, item: &ItemRef) -> bool {
+        let engine = self.ctx.engine.clone();
+        let store = engine.read();
+        let views = &mut self.ui.views;
+        let view = match item.kind {
+            ItemKind::Issue => {
+                let Some(issue) = store.find_issue(item) else {
+                    return false;
                 };
-                self.open_issue_detail(issue);
-                self.enter_detail(View::IssueDetail);
+                views.issue_detail.open(issue.clone());
+                View::IssueDetail
             }
-            Some(FocusedItem::Mr { project, iid }) => {
-                let Some(pos) = super::mr_position(&self.data, &project, &iid) else {
-                    return;
+            ItemKind::MergeRequest => {
+                let Some(mr) = store.find_mr(item) else {
+                    return false;
                 };
-                let mr = self.data.mrs[pos].clone();
-                self.open_mr_detail(mr);
-                self.enter_detail(View::MrDetail);
+                views.mr_detail.open(mr.clone());
+                View::MrDetail
             }
-            None => {}
+        };
+        // What an earlier visit read shows until the fresh copy is in.
+        self.refresh_conversations(&store);
+        self.ctx.run(engine.load_discussions(item), |app, loaded| {
+            app.ui.views.issue_detail.conversation.loading = false;
+            app.ui.views.mr_detail.conversation.loading = false;
+            app.show_result(loaded);
+        });
+        self.ctx.report(engine.load_related(item));
+
+        // Crossing from one kind of detail to the other stacks what it left,
+        // so Esc comes back to it; following a link within one kind replaces
+        // it.
+        if self.ui.view != view {
+            self.ui.view_stack.push(self.ui.view);
+            self.ui.view = view;
         }
         self.ui.dirty.selection = true;
+        true
     }
 
-    /// Does not switch the view: the caller decides what to stack.
-    pub(super) fn open_issue_detail(&mut self, issue: Issue) {
-        self.load_detail(&issue);
-        self.ui.views.issue_detail.open(issue);
-    }
-
-    /// Does not switch the view: the caller decides what to stack.
-    pub(super) fn open_mr_detail(&mut self, mr: MergeRequest) {
-        self.load_detail(&mr);
-        self.ui.views.mr_detail.open(mr);
-    }
-
-    fn load_detail(&mut self, item: &impl Item) {
-        self.fetch_notes(item.item_ref());
-        self.ui.pending_cmds.push(crate::cmd::Cmd::FetchRelated {
-            kind: item.kind(),
-            gid: item.gid().to_string(),
-        });
-        self.ui.dirty.selection = true;
-    }
-
-    /// An item outside the team's scope has no local copy to render, so it
+    /// An item the store does not hold has no local copy to render, so it
     /// opens in the browser instead.
     ///
     /// ponytail: a chain of blockers cannot be walked back item by item; give
@@ -192,78 +107,19 @@ impl App {
         let Some(target) = self.related_at_cursor() else {
             return;
         };
-        let reference = target.item.reference();
-        match target.item.kind {
-            ItemKind::Issue => {
-                let Some(issue) = self.data.issues.iter().find(|i| i.reference == reference) else {
-                    let _ = open::that_detached(&target.web_url);
-                    return;
-                };
-                let issue = issue.clone();
-                self.open_issue_detail(issue);
-                self.enter_detail(View::IssueDetail);
-            }
-            ItemKind::MergeRequest => {
-                let Some(mr) = self.data.mrs.iter().find(|m| m.reference == reference) else {
-                    let _ = open::that_detached(&target.web_url);
-                    return;
-                };
-                let mr = mr.clone();
-                self.open_mr_detail(mr);
-                self.enter_detail(View::MrDetail);
-            }
+        if !self.open_detail(&target.item) {
+            let _ = open::that_detached(&target.web_url);
         }
     }
 
-    fn related_at_cursor(&self) -> Option<glab_core::domain::RelatedItem> {
-        let (gid, body) = match self.ui.view {
-            View::IssueDetail => (
-                self.current_detail_issue()?.gid(),
-                &self.ui.views.issue_detail.body,
-            ),
-            View::MrDetail => (
-                self.current_detail_mr()?.gid(),
-                &self.ui.views.mr_detail.body,
-            ),
+    fn related_at_cursor(&self) -> Option<RelatedItem> {
+        let views = &self.ui.views;
+        let (item, body) = match self.ui.view {
+            View::IssueDetail => (views.issue_detail.item_ref()?, &views.issue_detail.body),
+            View::MrDetail => (views.mr_detail.item_ref()?, &views.mr_detail.body),
             _ => return None,
         };
-        related::at_cursor(self.data.related_by_gid.get(gid)?, body).cloned()
-    }
-
-    /// Crossing from one kind of detail to the other stacks what it left, so
-    /// Esc comes back to it; following a link within one kind replaces it.
-    fn enter_detail(&mut self, view: View) {
-        if self.ui.view != view {
-            self.ui.view_stack.push(self.ui.view);
-            self.ui.view = view;
-        }
-        self.ui.dirty.selection = true;
-    }
-
-    pub(super) fn apply_iteration_move(
-        &mut self,
-        issue_id: &str,
-        target: Option<&glab_core::domain::Iteration>,
-    ) {
-        let issue_idx = self.data.issues.iter().position(|i| i.id == issue_id);
-        let Some(issue_idx) = issue_idx else {
-            return;
-        };
-
-        let old_iteration = self.data.issues[issue_idx].iteration.clone();
-
-        self.data.issues[issue_idx].iteration = target.cloned();
-        self.data.issues[issue_idx].updated_at = chrono::Utc::now();
-        self.ui.dirty.issues = true;
-
-        let target_gid = target.as_ref().map(|i| i.id.clone());
-        self.ui
-            .pending_cmds
-            .push(crate::cmd::Cmd::SpawnMoveIteration {
-                issue_id: issue_id.to_string(),
-                target_gid,
-                old_iteration,
-            });
-        self.ui.pending_cmds.push(crate::cmd::Cmd::FetchHealthData);
+        let store = self.ctx.engine.read();
+        related::at_cursor(store.related(&item), body).cloned()
     }
 }

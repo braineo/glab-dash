@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 
 use crate::domain::{Issue, Item, MergeRequest};
@@ -122,7 +123,7 @@ impl SortSpec {
 
 pub fn sort_issues(
     indices: &mut [usize],
-    issues: &[Issue],
+    issues: &[impl Borrow<Issue>],
     specs: &[SortSpec],
     label_orders: &LabelOrders,
 ) {
@@ -131,7 +132,7 @@ pub fn sort_issues(
 
 pub fn sort_mrs(
     indices: &mut [usize],
-    mrs: &[MergeRequest],
+    mrs: &[impl Borrow<MergeRequest>],
     specs: &[SortSpec],
     label_orders: &LabelOrders,
 ) {
@@ -140,7 +141,7 @@ pub fn sort_mrs(
 
 fn sort_by_specs<T>(
     indices: &mut [usize],
-    items: &[T],
+    items: &[impl Borrow<T>],
     specs: &[SortSpec],
     label_orders: &LabelOrders,
     compare: fn(&T, &T, &SortSpec, &LabelOrders) -> Ordering,
@@ -149,7 +150,7 @@ fn sort_by_specs<T>(
         specs
             .iter()
             .map(|spec| {
-                let ord = compare(&items[a], &items[b], spec, label_orders);
+                let ord = compare(items[a].borrow(), items[b].borrow(), spec, label_orders);
                 match spec.direction {
                     SortDirection::Asc => ord,
                     SortDirection::Desc => ord.reverse(),

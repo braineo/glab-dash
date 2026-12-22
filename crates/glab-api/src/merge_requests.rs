@@ -11,10 +11,10 @@ use glab_core::domain::{ItemRef, MergeRequest};
 use urlencoding::encode;
 
 use crate::client::{
-    GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids, join_walks,
+    GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids,
     select_updated_at, state_value,
 };
-use crate::wire::{ProjectMrsQuery, UpdatedAtQuery, UserMrsQuery};
+use crate::wire::{ProjectMrsQuery, UpdatedAtQuery};
 
 const MR_FIELDS: &str = r"
     fragment MrFields on MergeRequest {
@@ -150,82 +150,7 @@ fn user_walk(role: UserMrRole) -> MrWalk {
 }
 
 impl GitLabClient {
-    pub async fn list_project_mrs(
-        &self,
-        projects: &[String],
-        state: Option<MrState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<MergeRequest>> {
-        let walk = project_walk();
-        let updated_after = updated_after.map(str::to_string);
-        let variables = walk.variables;
-        self.walk_each::<MergeRequest, ProjectMrsQuery>(
-            walk.op,
-            walk.query,
-            projects,
-            |m| &m.id,
-            move |project, after| variables(project, state, updated_after.as_deref(), after),
-        )
-        .await
-    }
-
-    /// Three paginated queries per member — the slowest call in a refresh, so
-    /// it traces per-member timings at debug level.
-    pub async fn list_user_mrs(
-        &self,
-        members: &[String],
-        state: Option<MrState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<MergeRequest>> {
-        // ponytail: unbounded fan-out (members × 3). Meter it with a Semaphore
-        // if GitLab starts answering 429.
-        let mut set = tokio::task::JoinSet::new();
-        for (idx, member) in members.iter().enumerate() {
-            for (role_idx, role) in UserMrRole::ALL.into_iter().enumerate() {
-                let client = self.clone();
-                let member = member.clone();
-                let updated_after = updated_after.map(str::to_string);
-                set.spawn(async move {
-                    let started = std::time::Instant::now();
-                    let mrs = client
-                        .user_mrs(&member, role, state, updated_after.as_deref())
-                        .await;
-                    let elapsed_ms = started.elapsed().as_millis();
-                    match &mrs {
-                        Ok(mrs) => tracing::debug!(
-                            member,
-                            role = role.field(),
-                            count = mrs.len(),
-                            elapsed_ms,
-                            "user_mrs ✓"
-                        ),
-                        Err(e) => {
-                            tracing::debug!(member, role = role.field(), error = ?e, elapsed_ms, "user_mrs ✗");
-                        }
-                    }
-                    (idx * 3 + role_idx, mrs)
-                });
-            }
-        }
-        join_walks(set, |m| &m.id).await
-    }
-
-    async fn user_mrs(
-        &self,
-        member: &str,
-        role: UserMrRole,
-        state: Option<MrState>,
-        updated_after: Option<&str>,
-    ) -> Result<Vec<MergeRequest>> {
-        let walk = user_walk(role);
-        self.paginate::<MergeRequest, UserMrsQuery>(walk.op, &walk.query, |after| {
-            (walk.variables)(member, state, updated_after, after)
-        })
-        .await
-    }
-
-    /// One page of what [`list_project_mrs`](Self::list_project_mrs) walks
-    /// for one project.
+    /// One page of a project's merge requests.
     pub async fn project_mrs_updated_at_page(
         &self,
         project: &str,

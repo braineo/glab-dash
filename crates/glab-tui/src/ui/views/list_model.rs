@@ -2,8 +2,9 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, TableState};
+use std::sync::Arc;
 
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
 use crate::ui::components::picker::highlighted;
 use crate::ui::components::{orderless_marks, orderless_matches};
@@ -48,7 +49,7 @@ pub fn handle_filter_key(filter: &mut UserFilter, key: &KeyEvent, fx: &mut Effec
     if filter.bar_focused {
         if matches!(filter.handle_bar_key(key), FilterBarAction::Deleted) {
             fx.dirty.view_state = true;
-            fx.cmds.push(Cmd::PersistViewState);
+            fx.dirty.persist_view_state = true;
         }
         return true;
     }
@@ -60,7 +61,7 @@ pub fn handle_filter_key(filter: &mut UserFilter, key: &KeyEvent, fx: &mut Effec
         fx.dirty.view_state = true;
     }
     if is_exit {
-        fx.cmds.push(Cmd::PersistViewState);
+        fx.dirty.persist_view_state = true;
     }
     fx.dirty.selection = true;
     true
@@ -144,7 +145,7 @@ pub fn search_title(header: &str, filter: &UserFilter) -> Option<Line<'static>> 
 /// Applies `filter`'s fuzzy query and sort to each freshly partitioned list.
 pub fn settle_issues(
     list: &mut ItemList<Issue>,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     filter: &UserFilter,
     label_orders: &LabelOrders,
     anchor: Option<&str>,
@@ -261,7 +262,7 @@ impl<T> ItemList<T> {
             .and_then(|sel| self.indices.get(sel).copied())
     }
 
-    pub fn selected_item<'a>(&self, items: &'a [T]) -> Option<&'a T> {
+    pub fn selected_item<'a>(&self, items: &'a [Arc<T>]) -> Option<&'a Arc<T>> {
         self.selected_index().and_then(|idx| items.get(idx))
     }
 
@@ -327,14 +328,14 @@ impl<T> ItemList<T> {
 
 impl<T: Item> ItemList<T> {
     /// Call before a rebuild invalidates `indices`.
-    pub fn anchor(&self, items: &[T]) -> Option<String> {
+    pub fn anchor(&self, items: &[Arc<T>]) -> Option<String> {
         self.selected_item(items)
             .map(|item| item.reference().to_string())
     }
 
     /// An item that is gone leaves the cursor on whichever row inherited its
     /// index, so closing the one under the cursor steps to its successor.
-    pub fn restore(&mut self, items: &[T], anchor: Option<&str>) {
+    pub fn restore(&mut self, items: &[Arc<T>], anchor: Option<&str>) {
         let pos = anchor.and_then(|reference| {
             self.indices
                 .iter()

@@ -271,6 +271,14 @@ impl Store {
         }
     }
 
+    /// As [`find`](Self::find), without the edits still waiting on the server.
+    pub(crate) fn find_server(&self, item: &ItemRef) -> Option<&dyn Item> {
+        match item.kind {
+            ItemKind::Issue => self.issues.find_server(item).map(|i| &**i as &dyn Item),
+            ItemKind::MergeRequest => self.mrs.find_server(item).map(|m| &**m as &dyn Item),
+        }
+    }
+
     /// Every project's, each once.
     pub fn labels(&self) -> &[ProjectLabel] {
         &self.all_labels

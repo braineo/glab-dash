@@ -153,17 +153,6 @@ impl From<WorkItem> for Issue {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct RootIssuesQuery {
-    issues: Page<Issue>,
-}
-
-impl Paged<Issue> for RootIssuesQuery {
-    fn page(self) -> Option<Page<Issue>> {
-        Some(self.issues)
-    }
-}
-
-#[derive(Deserialize)]
 pub(crate) struct ProjectMrsQuery {
     project: Option<Project>,
 }
@@ -177,29 +166,6 @@ struct Project {
 impl Paged<MergeRequest> for ProjectMrsQuery {
     fn page(self) -> Option<Page<MergeRequest>> {
         Some(self.project?.merge_requests)
-    }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct UserMrsQuery {
-    user: Option<UserMrConnection>,
-}
-
-/// Serves `authoredMergeRequests`, `assignedMergeRequests` and
-/// `reviewRequestedMergeRequests`: whichever the document selected wins.
-#[derive(Deserialize)]
-struct UserMrConnection {
-    #[serde(
-        alias = "authoredMergeRequests",
-        alias = "assignedMergeRequests",
-        alias = "reviewRequestedMergeRequests"
-    )]
-    mrs: Page<MergeRequest>,
-}
-
-impl Paged<MergeRequest> for UserMrsQuery {
-    fn page(self) -> Option<Page<MergeRequest>> {
-        Some(self.user?.mrs)
     }
 }
 

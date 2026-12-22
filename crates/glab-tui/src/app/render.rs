@@ -3,6 +3,7 @@ use glab_core::domain::Item;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::prelude::Widget;
+use std::collections::HashMap;
 
 use crate::keybindings;
 use crate::ui::components::input::CommentTarget;
@@ -33,25 +34,32 @@ impl App {
 
         crate::ui::components::tab_bar::render(frame, chunks[0], self.ui.view);
 
+        let engine = self.ctx.engine.clone();
+        let store = engine.read();
+        let (issues, mrs) = (store.issues(), store.mrs());
+        let sync = store.sync_status();
+        let loading = self.ui.loading || sync.refreshing;
         let ctx = crate::ui::RenderCtx {
-            label_colors: &self.data.label_color_map,
+            label_colors: &self.ui.label_colors,
         };
 
         match self.ui.view {
             View::Dashboard => {
                 let current_iter = self.ui.views.planning.current_iteration.as_ref();
+                let none = HashMap::new();
+                let added = current_iter.and_then(|i| store.iteration_added(&i.id));
                 dashboard::render(
                     frame,
                     chunks[1],
-                    &self.ctx.config,
+                    self.ctx.config(),
                     self.ui.active_team,
-                    &self.data.issues,
-                    &self.data.mrs,
-                    self.ui.loading,
+                    issues,
+                    mrs,
+                    loading,
                     &mut self.ui.views.board,
                     current_iter,
                     self.ui.views.health.as_mut(),
-                    &self.data.unplanned_work_cache,
+                    added.unwrap_or(&none),
                 );
             }
             View::IssueList => {
@@ -59,13 +67,13 @@ impl App {
                     frame,
                     chunks[1],
                     &mut self.ui.views.issue_list,
-                    &self.data.issues,
+                    issues,
                     &ctx,
                 );
             }
             View::IssueDetail => {
-                if let Some(item) = self.current_detail_issue().cloned() {
-                    let related = self.data.related_of(item.gid());
+                if let Some(item) = self.ui.views.issue_detail.item.clone() {
+                    let related = store.related(&item.item_ref());
                     issue_detail::render(
                         frame,
                         chunks[1],
@@ -77,17 +85,11 @@ impl App {
                 }
             }
             View::MrList => {
-                mr_list::render(
-                    frame,
-                    chunks[1],
-                    &mut self.ui.views.mr_list,
-                    &self.data.mrs,
-                    &ctx,
-                );
+                mr_list::render(frame, chunks[1], &mut self.ui.views.mr_list, mrs, &ctx);
             }
             View::MrDetail => {
-                if let Some(item) = self.current_detail_mr().cloned() {
-                    let related = self.data.related_of(item.gid());
+                if let Some(item) = self.ui.views.mr_detail.item.clone() {
+                    let related = store.related(&item.item_ref());
                     mr_detail::render(
                         frame,
                         chunks[1],
@@ -103,8 +105,8 @@ impl App {
                     frame,
                     chunks[1],
                     &mut self.ui.views.planning,
-                    &self.data.issues,
-                    &self.ctx.config,
+                    issues,
+                    self.ctx.config(),
                     self.ui.active_team,
                     &ctx,
                 );
@@ -132,13 +134,10 @@ impl App {
                 .map(|c| c.list.len())
                 .sum(),
             _ => {
-                let scope = self.ctx.config.scope(self.ui.active_team);
-                let issues = self.data.issues.iter();
-                let mrs = self.data.mrs.iter();
-                issues
-                    .filter(|i| i.is_open() && scope.owns_issue(i))
-                    .count()
-                    + mrs.filter(|m| m.is_open() && scope.owns_mr(m)).count()
+                let scope = self.ctx.config().scope(self.ui.active_team);
+                let issues = issues.iter().filter(|i| i.is_open() && scope.owns_issue(i));
+                let mrs = mrs.iter().filter(|m| m.is_open() && scope.owns_mr(m));
+                issues.count() + mrs.count()
             }
         };
         // The same chain help reads, so a hint names the action the key fires.
@@ -158,12 +157,11 @@ impl App {
                 view_name,
                 team_name,
                 item_count,
-                loading: self.ui.loading,
-                error: self.ui.error.as_deref(),
+                loading,
+                error: self.ui.error.as_deref().or(sync.last_error.as_deref()),
                 notice: self.ui.notice.as_deref(),
-                last_fetched_at: self.ui.last_fetched_at,
-                last_fetch_ms: self.ui.last_fetch_ms,
-                background: self.show_background_work(),
+                last_refresh: sync.last_refresh,
+                background: show_background_work(sync),
                 hints,
             },
         );
@@ -207,4 +205,17 @@ impl App {
             }
         }
     }
+}
+
+/// `recheck · sync 4/12`, whichever of the two is unfinished.
+fn show_background_work(sync: &glab_engine::SyncStatus) -> Option<String> {
+    let (caught_up, walks) = sync.walks;
+    let parts: Vec<String> = [
+        sync.rechecking.then(|| "recheck".to_string()),
+        (caught_up < walks).then(|| format!("sync {caught_up}/{walks}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }

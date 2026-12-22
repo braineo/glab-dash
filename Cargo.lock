@@ -1093,10 +1093,9 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
- "glab-api",
  "glab-config",
  "glab-core",
- "glab-store",
+ "glab-engine",
  "glab-tui",
  "mlua",
  "tokio",
@@ -1125,20 +1124,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glab-store"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "glab-core",
- "rusqlite",
- "serde",
- "serde_json",
- "tracing",
-]
-
-[[package]]
 name = "glab-tui"
 version = "0.1.0"
 dependencies = [
@@ -1148,10 +1133,9 @@ dependencies = [
  "crossterm",
  "futures",
  "fuzzy-matcher",
- "glab-api",
  "glab-config",
  "glab-core",
- "glab-store",
+ "glab-engine",
  "libc",
  "mlua",
  "open",

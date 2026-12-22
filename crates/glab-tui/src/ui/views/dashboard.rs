@@ -4,6 +4,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
+use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
 
@@ -104,7 +105,7 @@ impl IterationHealth {
         }
     }
 
-    pub fn selected_issue<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+    pub fn selected_issue<'a>(&self, issues: &'a [Arc<Issue>]) -> Option<&'a Arc<Issue>> {
         self.active_list().selected_item(issues)
     }
 }
@@ -219,7 +220,7 @@ impl IterationBoardState {
     /// column afterwards.
     pub fn partition_issues(
         &mut self,
-        issues: &[Issue],
+        issues: &[Arc<Issue>],
         current_iteration: Option<&Iteration>,
         label_orders: &LabelOrders,
         scope: Scope,
@@ -272,7 +273,7 @@ impl IterationBoardState {
         }
     }
 
-    pub fn selected_issue<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+    pub fn selected_issue<'a>(&self, issues: &'a [Arc<Issue>]) -> Option<&'a Arc<Issue>> {
         self.columns
             .get(self.focused_column)
             .and_then(|col| col.list.selected_item(issues))
@@ -285,8 +286,8 @@ pub fn render(
     area: Rect,
     config: &Config,
     active_team: Option<usize>,
-    issues: &[Issue],
-    mrs: &[MergeRequest],
+    issues: &[Arc<Issue>],
+    mrs: &[Arc<MergeRequest>],
     loading: bool,
     board: &mut IterationBoardState,
     current_iteration: Option<&Iteration>,
@@ -337,11 +338,11 @@ pub fn render(
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(chunks[1]);
     let scope = config.scope(active_team);
-    let open: Vec<&Issue> = issues
+    let open: Vec<&Arc<Issue>> = issues
         .iter()
         .filter(|i| i.is_open() && scope.owns_issue(i))
         .collect();
-    let open_mrs: Vec<&MergeRequest> = mrs
+    let open_mrs: Vec<&Arc<MergeRequest>> = mrs
         .iter()
         .filter(|m| m.is_open() && scope.owns_mr(m))
         .collect();
@@ -388,7 +389,7 @@ fn render_iteration_board(
     frame: &mut Frame,
     area: Rect,
     board: &mut IterationBoardState,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     current_iteration: Option<&Iteration>,
     board_focused: bool,
 ) {
@@ -472,7 +473,7 @@ fn render_board_column(
     area: Rect,
     board: &mut IterationBoardState,
     col_idx: usize,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     is_focused: bool,
 ) {
     let col = &board.columns[col_idx];
@@ -571,7 +572,7 @@ fn render_iteration_health(
     health: Option<&mut IterationHealth>,
     current_iteration: Option<&Iteration>,
     is_focused: bool,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
 ) {
     let border_color = if is_focused {
@@ -732,7 +733,7 @@ fn render_health_list(
     area: Rect,
     health: &mut IterationHealth,
     is_focused: bool,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
 ) {
     let list = health.active_list();
@@ -820,8 +821,8 @@ fn render_quick_stats(
     area: Rect,
     config: &Config,
     active_team: Option<usize>,
-    issues: &[&Issue],
-    mrs: &[&MergeRequest],
+    issues: &[&Arc<Issue>],
+    mrs: &[&Arc<MergeRequest>],
 ) {
     let outer = styles::block("Overview");
     let inner = outer.inner(area);
@@ -848,8 +849,8 @@ fn render_stats_summary(
     frame: &mut Frame,
     area: Rect,
     config: &Config,
-    issues: &[&Issue],
-    mrs: &[&MergeRequest],
+    issues: &[&Arc<Issue>],
+    mrs: &[&Arc<MergeRequest>],
 ) {
     let tracking_issues = issues
         .iter()
@@ -909,8 +910,8 @@ fn render_member_table(
     area: Rect,
     config: &Config,
     active_team: Option<usize>,
-    issues: &[&Issue],
-    mrs: &[&MergeRequest],
+    issues: &[&Arc<Issue>],
+    mrs: &[&Arc<MergeRequest>],
 ) {
     let members = config.members(active_team);
 
@@ -972,7 +973,7 @@ fn render_member_table(
 
 /// Pure: everything it reports comes from the arguments.
 pub fn compute_health(
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     scope: Scope,
     current_iteration: &Iteration,
     unplanned_work_cache: &HashMap<String, DateTime<Utc>>,
@@ -1000,7 +1001,7 @@ pub fn compute_health(
     };
 
     let scoped = || (0..issues.len()).filter(|&i| scope.owns_issue(&issues[i]));
-    let iter_issues: Vec<&Issue> = scoped()
+    let iter_issues: Vec<&Arc<Issue>> = scoped()
         .map(|i| &issues[i])
         .filter(|i| i.in_iteration(current_id))
         .collect();
@@ -1142,10 +1143,7 @@ mod tests {
             due_date: Some("2026-04-14".to_string()),
             ..iteration("gid://gitlab/Iteration/1")
         };
-        let issues = vec![
-            make_issue(1, Some("gid://gitlab/Iteration/1")),
-            make_issue(2, Some("gid://gitlab/Iteration/1")),
-        ];
+        let issues = [1, 2].map(|id| Arc::new(make_issue(id, Some("gid://gitlab/Iteration/1"))));
 
         board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
         assert!(board.columns.is_empty());
@@ -1182,7 +1180,7 @@ mod tests {
         });
         let no_status = make_issue(2, Some("gid://gitlab/Iteration/1"));
 
-        let issues = vec![in_progress, no_status];
+        let issues = [in_progress, no_status].map(Arc::new);
         board.partition_issues(&issues, Some(&iter), &LabelOrders::default(), ANYONE);
 
         assert_eq!(board.columns[0].list.indices.len(), 1); // "No Status"
@@ -1196,8 +1194,8 @@ mod tests {
             statuses: vec![String::new()],
         }];
         let iter = iteration("gid://gitlab/Iteration/1");
-        let issues: Vec<Issue> = (1..=3)
-            .map(|id| make_issue(id, Some("gid://gitlab/Iteration/1")))
+        let issues: Vec<Arc<Issue>> = (1..=3)
+            .map(|id| Arc::new(make_issue(id, Some("gid://gitlab/Iteration/1"))))
             .collect();
         let mut board = IterationBoardState::default();
         board.build_columns(&[], &columns);
@@ -1223,12 +1221,13 @@ mod tests {
             closed_at: Some(format!("{day}T12:00:00Z").parse().unwrap()),
             ..make_issue(id, iteration_id)
         };
-        let issues = vec![
+        let issues = [
             closed_on(1, "2026-04-14", None),
             closed_on(2, "2026-03-31", None),
             closed_on(3, "2026-04-05", Some("gid://gitlab/Iteration/1")),
             make_issue(4, None),
-        ];
+        ]
+        .map(Arc::new);
 
         let health = compute_health(&issues, ANYONE, &iter, &HashMap::new(), false, None);
 

@@ -5,7 +5,6 @@ members = [
     "crates/glab-core",
     "crates/glab-dash",
     "crates/glab-engine",
-    "crates/glab-store",
     "crates/glab-tui",
 ]
 resolver = "3"
@@ -40,7 +39,7 @@ fuzzy-matcher = "0.3"
 glab-api = { path = "crates/glab-api" }
 glab-config = { path = "crates/glab-config" }
 glab-core = { path = "crates/glab-core" }
-glab-store = { path = "crates/glab-store" }
+glab-engine = { path = "crates/glab-engine" }
 glab-tui = { path = "crates/glab-tui" }
 libc = "0.2"
 mlua = { version = "0.12", features = ["lua54", "vendored", "async", "serialize"] }

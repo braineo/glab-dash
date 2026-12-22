@@ -33,7 +33,7 @@ impl App {
             ),
             _ => (None, Vec::new()),
         };
-        let mut members = self.ctx.config.all_members();
+        let mut members = self.ctx.config().all_members();
         members.extend(users.into_iter().map(|u| u.username.clone()));
         members.extend(
             conversation
@@ -174,7 +174,7 @@ impl App {
                             let body = input.text();
                             let body = body.trim().to_string();
                             if !body.is_empty() {
-                                self.dispatch_submit_comment(&body, target);
+                                self.dispatch_submit_comment(body, target);
                             }
                             return EventResult::Consumed;
                         }
@@ -185,13 +185,9 @@ impl App {
                             let text = input.text();
                             let cursor = input.cursor_byte_pos();
                             let members = self.comment_mention_pool();
-                            autocomplete.update(
-                                &text,
-                                cursor,
-                                &members,
-                                &self.data.issues,
-                                &self.data.mrs,
-                            );
+                            let store = self.ctx.engine.read();
+                            let (issues, mrs) = (store.issues(), store.mrs());
+                            autocomplete.update(&text, cursor, &members, issues, mrs);
                         }
                     }
                 }

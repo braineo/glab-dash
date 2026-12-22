@@ -11,7 +11,9 @@ mod mutate;
 mod store;
 mod sync;
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::task::Poll;
 
 use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
@@ -32,6 +34,19 @@ const POISONED: &str = "no holder panics";
 
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
+
+/// A call the engine has already started.  Awaiting it gives the outcome,
+/// from any executor; dropping it leaves the call running.
+pub struct Pending(tokio::task::JoinHandle<Result<()>>);
+
+impl Future for Pending {
+    type Output = Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let joined = Pin::new(&mut self.0).poll(cx);
+        joined.map(|joined| joined.context("the engine's task did not finish")?)
+    }
+}
 
 struct Inner {
     config: Config,
@@ -93,7 +108,9 @@ impl Engine {
         })))
     }
 
-    /// Not to be held across an `await`: every write waits for it.
+    /// Not to be held across an `await`: every write waits for it.  Any call
+    /// on the engine may be made while holding it, since none takes the store
+    /// before returning.
     pub fn read(&self) -> RwLockReadGuard<'_, Store> {
         self.0.store.read().expect(POISONED)
     }
@@ -124,15 +141,12 @@ impl Engine {
         self.0.walks.lock().expect(POISONED)
     }
 
-    /// Runs `work` on the engine's runtime: the caller may be on any
-    /// executor, and dropping what it awaits does not stop the work.
-    async fn offload<T, Fut>(&self, work: impl FnOnce(Engine) -> Fut) -> Result<T>
+    /// Starts `work` on the engine's runtime.
+    fn offload<Fut>(&self, work: impl FnOnce(Engine) -> Fut) -> Pending
     where
-        T: Send + 'static,
-        Fut: Future<Output = Result<T>> + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        let work = self.0.rt.spawn(work(self.clone()));
-        work.await.context("the engine's task did not finish")?
+        Pending(self.0.rt.spawn(work(self.clone())))
     }
 
     /// Changes the store, then tells the subscribers.

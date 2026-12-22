@@ -3,6 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState};
+use std::sync::Arc;
 
 use crate::ui::styles;
 use glab_core::domain::{Issue, Item, MergeRequest};
@@ -33,8 +34,8 @@ impl AutocompleteState {
         text: &str,
         cursor_byte_pos: usize,
         members: &[String],
-        issues: &[Issue],
-        mrs: &[MergeRequest],
+        issues: &[Arc<Issue>],
+        mrs: &[Arc<MergeRequest>],
     ) {
         let before = &text[..cursor_byte_pos];
         let mut found_trigger = None;
@@ -112,7 +113,7 @@ impl AutocompleteState {
     }
 }
 
-fn reference_items<T: Item>(items: &[T]) -> Vec<CompletionItem> {
+fn reference_items<T: Item>(items: &[Arc<T>]) -> Vec<CompletionItem> {
     items
         .iter()
         .map(|item| CompletionItem {

@@ -1,4 +1,5 @@
-use glab_api::{GitLabClient, IssueState, MrState};
+use glab_api::GitLabClient;
+use glab_core::domain::ItemRef;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -68,7 +69,7 @@ async fn follows_the_cursor_to_the_last_page() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], Some(IssueState::Opened), None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -88,7 +89,7 @@ async fn resumes_from_the_cursor_the_previous_page_returned() {
     .await;
 
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -103,7 +104,7 @@ async fn stops_when_the_connection_is_absent() {
     let (_server, client) = mock_graphql(vec![json!({ "data": { "project": null } })]).await;
 
     let mrs = client
-        .list_project_mrs(&["g/gone".to_string()], Some(MrState::Opened), None)
+        .find_mrs(&[ItemRef::merge_request("g/gone", "1")])
         .await
         .unwrap();
 
@@ -119,7 +120,7 @@ async fn deduplicates_across_namespaces() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/a".to_string(), "g/b".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/a", "1"), ItemRef::issue("g/b", "1")])
         .await
         .unwrap();
 
@@ -138,7 +139,7 @@ async fn top_level_errors_fail_the_call() {
     .await;
 
     let err = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap_err();
 
@@ -188,7 +189,7 @@ async fn retries_a_page_the_transport_failed() {
     let client = GitLabClient::new(&server.uri(), "token").unwrap();
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -199,7 +200,7 @@ async fn retries_a_page_the_transport_failed() {
 async fn issue_from(work_item: Value) -> glab_core::domain::Issue {
     let (_server, client) = mock_graphql(vec![work_item_page(&[work_item], None)]).await;
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap()
         .pop()

@@ -16,7 +16,7 @@ use glab_config::Config;
 use glab_core::domain::{Item, ItemKind, ItemRef};
 
 use crate::store::Synced;
-use crate::{Engine, SyncStatus};
+use crate::{Engine, Pending, SyncStatus};
 
 pub(crate) const WALKS: &str = "walks";
 
@@ -126,18 +126,16 @@ fn list_groups(config: &Config) -> Vec<(String, String)> {
 impl Engine {
     /// Reads what changed since the last refresh.  Does nothing while one is
     /// running.
-    pub async fn refresh(&self) -> Result<()> {
+    pub fn refresh(&self) -> Pending {
         self.offload(|engine| async move { engine.refresh_now().await })
-            .await
     }
 
     /// A refresh, and every open item listed again: only that shows an item
     /// deleted, moved or out of every walk, or a pipeline that moved on.
-    pub async fn recheck_open(&self) -> Result<()> {
+    pub fn recheck_open(&self) -> Pending {
         self.offload(|engine| async move {
             tokio::try_join!(engine.recheck_now(), engine.refresh_now()).map(drop)
         })
-        .await
     }
 
     /// Syncs now and then every `refresh_interval_secs`, for as long as a

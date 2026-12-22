@@ -1,4 +1,8 @@
-use glab_core::domain::{Item, ItemKind, RelatedItem};
+use std::sync::Arc;
+
+use glab_core::comment_filter::CommentFilter;
+use glab_core::domain::{Item, ItemRef, RelatedItem};
+use glab_engine::Store;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,22 +14,6 @@ use crate::keybindings::{BindingGroup, KeyAction};
 use crate::ui::components::conversation::{self, Conversation};
 use crate::ui::components::detail_body::DetailBody;
 use crate::ui::components::related;
-
-pub struct DetailCtx<'a> {
-    pub kind: ItemKind,
-    pub gid: String,
-    pub related: &'a [RelatedItem],
-}
-
-impl<'a> DetailCtx<'a> {
-    pub fn of(item: &impl Item, related: &'a [RelatedItem]) -> Self {
-        Self {
-            kind: item.kind(),
-            gid: item.gid().to_string(),
-            related,
-        }
-    }
-}
 
 binding_group! {
     /// Innermost in the chain, so `c` here means "reply to this thread" rather
@@ -53,9 +41,8 @@ binding_group! {
 
 /// Shared by the issue and merge request details.
 pub struct DetailState<T> {
-    /// A snapshot, not keys to look one up by: a refresh drops a closed item
-    /// from the app's data while its detail is still on screen.
-    pub item: Option<T>,
+    /// The store's copy as of the last `reconcile`.
+    pub item: Option<Arc<T>>,
     pub body: DetailBody,
     pub conversation: Conversation,
 }
@@ -70,32 +57,46 @@ impl<T> Default for DetailState<T> {
     }
 }
 
-impl<T> DetailState<T> {
+impl<T: Item> DetailState<T> {
+    pub fn item_ref(&self) -> Option<ItemRef> {
+        self.item.as_ref().map(|item| item.item_ref())
+    }
+
     pub fn handle_key(
         &mut self,
         action: Option<KeyAction>,
-        cx: &DetailCtx<'_>,
         overlay: &mut Overlay,
         fx: &mut Effects<'_>,
     ) -> EventResult {
-        let Some(action) = action else {
+        let (Some(action), Some(item)) = (action, self.item_ref()) else {
             return EventResult::Bubble;
         };
         if self.body.handle_key(action) {
             return EventResult::Consumed;
         }
-        if related::handle_key(action, cx, &self.body, overlay, fx).handled() {
+        if related::handle_key(action, &item, &self.body, overlay, fx).handled() {
             return EventResult::Consumed;
         }
         self.conversation
             .handle_key(action, &mut self.body, overlay)
     }
 
+    /// Shows the item's threads as the store has them, once it has them.
+    pub fn read_discussions(&mut self, store: &Store, filter: &CommentFilter) {
+        let read = self.item_ref().and_then(|item| store.discussions(&item));
+        if let Some(discussions) = read {
+            self.conversation
+                .set_discussions(filter.visible_threads(discussions.to_vec()));
+        }
+    }
+}
+
+impl<T> DetailState<T> {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub fn open(&mut self, item: T) {
+    pub fn open(&mut self, item: Arc<T>) {
         self.reset();
         self.item = Some(item);
         self.conversation.loading = true;

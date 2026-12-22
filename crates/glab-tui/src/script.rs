@@ -22,9 +22,16 @@ use glab_core::domain::{Item, ItemKind, MergeRequest};
 use mlua::{Function, Lua, Table, Variadic};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::app::AsyncMsg;
-
 const OPENERS: &str = "glab.openers";
+
+/// What a script has to say to the UI.
+#[derive(Debug)]
+pub enum ScriptMsg {
+    /// From `glab.notify`.
+    Notice(String),
+    Failed(String),
+}
+
 /// What a handler sees as `item`.  Plain data, built on the UI thread and sent
 /// to the Lua one.
 #[derive(Debug, Clone)]
@@ -89,14 +96,14 @@ impl ScriptItem {
 
 pub struct Scripts {
     lua: Lua,
-    tx: UnboundedSender<AsyncMsg>,
+    tx: UnboundedSender<ScriptMsg>,
     /// In the order `config.lua` registered them.
     pub openers: Vec<String>,
 }
 
 impl Scripts {
     /// After `config.lua` has run, so its `glab.opener` calls are in.
-    pub fn new(lua: Lua, tx: UnboundedSender<AsyncMsg>) -> Result<Self> {
+    pub fn new(lua: Lua, tx: UnboundedSender<ScriptMsg>) -> Result<Self> {
         let openers = list_opener_names(&lua).map_err(|e| anyhow!("{e}"))?;
         Ok(Self { lua, tx, openers })
     }
@@ -115,14 +122,14 @@ impl Scripts {
                 Err(e) => Err(e),
             };
             if let Err(e) = done {
-                let _ = tx.send(AsyncMsg::ActionDone(Err(anyhow!("opener {opener}: {e}"))));
+                let _ = tx.send(ScriptMsg::Failed(format!("opener {opener}: {e}")));
             }
         });
     }
 }
 
 /// A Lua with the `glab` global, ready for `config.lua`.
-pub fn create_lua(tx: UnboundedSender<AsyncMsg>) -> mlua::Result<Lua> {
+pub fn create_lua(tx: UnboundedSender<ScriptMsg>) -> mlua::Result<Lua> {
     let lua = Lua::new();
     lua.set_named_registry_value(OPENERS, lua.create_table()?)?;
 
@@ -166,7 +173,7 @@ pub fn create_lua(tx: UnboundedSender<AsyncMsg>) -> mlua::Result<Lua> {
     glab.set(
         "notify",
         lua.create_function(move |_, parts: Variadic<String>| {
-            let _ = tx.send(AsyncMsg::Notice(parts.join(" ")));
+            let _ = tx.send(ScriptMsg::Notice(parts.join(" ")));
             Ok(())
         })?,
     )?;
@@ -283,16 +290,16 @@ mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 scripts.open("echo".into(), &build_mr());
-                let Some(AsyncMsg::Notice(msg)) = rx.recv().await else {
+                let Some(ScriptMsg::Notice(msg)) = rx.recv().await else {
                     panic!("expected a notice");
                 };
                 assert_eq!(msg, "true merge_request bug / feature ");
 
                 scripts.open("boom".into(), &build_mr());
-                let Some(AsyncMsg::ActionDone(Err(e))) = rx.recv().await else {
+                let Some(ScriptMsg::Failed(e)) = rx.recv().await else {
                     panic!("expected an error");
                 };
-                assert!(e.to_string().contains("nope"), "{e}");
+                assert!(e.contains("nope"), "{e}");
             })
             .await;
     }

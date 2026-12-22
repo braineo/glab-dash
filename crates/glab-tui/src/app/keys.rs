@@ -1,16 +1,16 @@
 use crossterm::event::KeyEvent;
-use glab_core::domain::Item;
+use glab_core::domain::{ItemKind, ItemRef};
 
 use crate::binding_group;
-use crate::cmd::{Cmd, Effects, EventResult};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::BindingGroup;
 use crate::keybindings::{self, KeyAction};
 use crate::ui::components::picker;
-use crate::ui::views::{DetailCtx, Views};
+use crate::ui::views::Views;
 
 use super::issue_actions;
 use super::mr_actions;
-use super::{App, FocusedItem, Overlay, View};
+use super::{App, Overlay, View};
 
 binding_group! {
     /// Outermost in the chain, so a view or the focused item shadows any key
@@ -79,11 +79,7 @@ impl App {
     /// bar hints from these.
     pub fn contextual_groups(&self) -> Vec<&'static BindingGroup> {
         let mut groups = Views::binding_groups(self.ui.view).to_vec();
-        match self.ui.focused {
-            Some(FocusedItem::Issue { .. }) => groups.push(&issue_actions::ISSUE_ACTION_GROUP),
-            Some(FocusedItem::Mr { .. }) => groups.push(&mr_actions::MR_ACTION_GROUP),
-            None => {}
-        }
+        groups.extend(item_group(self.ui.focused.as_ref()));
         groups
     }
 
@@ -96,63 +92,46 @@ impl App {
     }
 
     fn dispatch_focused_item(&mut self, action: KeyAction) -> EventResult {
-        let focused = match &self.ui.focused {
-            Some(f) => f.clone(),
-            None => return EventResult::Bubble,
+        let Some(focused) = &self.ui.focused.clone() else {
+            return EventResult::Bubble;
         };
-        match &focused {
-            FocusedItem::Issue { id, .. } => {
-                let Some(issue) = super::issue_by_id(&self.data, id) else {
+        let store = self.ctx.engine.read();
+        let (ctx, ui) = (&self.ctx, &mut self.ui);
+        match focused.kind {
+            ItemKind::Issue => {
+                let Some(issue) = store.find_issue(focused).cloned() else {
                     return EventResult::Bubble;
                 };
-                issue_actions::handle_action_key(issue, action, &self.ctx, &self.data, &mut self.ui)
+                issue_actions::handle_action_key(&issue, action, ctx, &store, ui)
             }
-            FocusedItem::Mr { project, iid } => {
-                let Some(pos) = super::mr_position(&self.data, project, iid) else {
+            ItemKind::MergeRequest => {
+                let Some(mr) = store.find_mr(focused).cloned() else {
                     return EventResult::Bubble;
                 };
-                let mr = &self.data.mrs[pos];
-                mr_actions::handle_action_key(mr, action, &self.ctx, &self.data, &mut self.ui)
+                mr_actions::handle_action_key(&mr, action, ctx, &store, ui)
             }
         }
     }
 
     fn dispatch_view(&mut self, key: &KeyEvent, action: Option<KeyAction>) -> EventResult {
-        let Self { ui, data, .. } = self;
+        let Self { ui, ctx } = self;
         let mut fx = Effects {
             dirty: &mut ui.dirty,
-            cmds: &mut ui.pending_cmds,
             needs_redraw: &mut ui.needs_redraw,
+            ctx,
         };
+        let views = &mut ui.views;
         match ui.view {
-            View::IssueList => ui.views.issue_list.handle_key(key, action, &mut fx),
-            View::MrList => ui.views.mr_list.handle_key(key, action, &mut fx),
-            View::IssueDetail => {
-                let Some(issue) = ui.views.issue_detail.item.as_ref() else {
-                    return EventResult::Bubble;
-                };
-                let related = data.related_of(issue.gid());
-                let cx = DetailCtx::of(issue, related);
-                ui.views
-                    .issue_detail
-                    .handle_key(action, &cx, &mut ui.overlay, &mut fx)
-            }
-            View::MrDetail => {
-                let Some(mr) = ui.views.mr_detail.item.as_ref() else {
-                    return EventResult::Bubble;
-                };
-                let related = data.related_of(mr.gid());
-                let cx = DetailCtx::of(mr, related);
-                ui.views
-                    .mr_detail
-                    .handle_key(action, &cx, &mut ui.overlay, &mut fx)
-            }
-            View::Dashboard => {
-                ui.views
-                    .board
-                    .handle_key(key, action, ui.views.health.as_mut(), &mut fx)
-            }
-            View::Planning => ui.views.planning.handle_key(key, action, &mut fx),
+            View::IssueList => views.issue_list.handle_key(key, action, &mut fx),
+            View::MrList => views.mr_list.handle_key(key, action, &mut fx),
+            View::IssueDetail => views
+                .issue_detail
+                .handle_key(action, &mut ui.overlay, &mut fx),
+            View::MrDetail => views.mr_detail.handle_key(action, &mut ui.overlay, &mut fx),
+            View::Dashboard => views
+                .board
+                .handle_key(key, action, views.health.as_mut(), &mut fx),
+            View::Planning => views.planning.handle_key(key, action, &mut fx),
         }
     }
 
@@ -181,28 +160,20 @@ impl App {
                 }
             }
             KeyAction::SwitchTeam => {
-                if self.ctx.config.teams.is_empty() {
+                if self.ctx.config().teams.is_empty() {
                     return true;
                 }
                 let mut names: Vec<String> = vec!["All".to_string()];
-                names.extend(self.ctx.config.teams.iter().map(|t| t.name.clone()));
+                names.extend(self.ctx.config().teams.iter().map(|t| t.name.clone()));
                 self.ui.overlay = Overlay::Picker {
                     state: picker::PickerState::new("Switch Team", names, false),
                     on_complete: Box::new(|values, app| {
                         if let Some(name) = values.first() {
-                            if name == "All" {
-                                app.ui.active_team = None;
-                            } else {
-                                app.ui.active_team =
-                                    app.ctx.config.teams.iter().position(|t| t.name == *name);
-                            }
-                            app.ui.dirty.issues = true;
-                            app.ui.dirty.mrs = true;
-                            app.ui.dirty.statuses = true;
+                            let teams = &app.ctx.config().teams;
+                            app.ui.active_team = teams.iter().position(|t| t.name == *name);
+                            app.ui.dirty.team = true;
                             app.ui.dirty.selection = true;
-
-                            app.ui.pending_cmds.push(Cmd::FetchAll);
-                            app.ui.pending_cmds.push(Cmd::PersistViewState);
+                            app.ui.dirty.persist_view_state = true;
                         }
                     }),
                 };
@@ -222,7 +193,7 @@ impl App {
                         if let Some(name) = values.first()
                             && crate::ui::styles::set_theme(name)
                         {
-                            app.ui.pending_cmds.push(Cmd::PersistViewState);
+                            app.ui.dirty.persist_view_state = true;
                         }
                     }),
                 };
@@ -234,8 +205,8 @@ impl App {
             }
             KeyAction::OpenDetail => self.action_open_detail(),
             KeyAction::OpenLink => self.action_open_related(),
-            KeyAction::Refresh => self.ui.pending_cmds.push(crate::cmd::Cmd::FetchAll),
-            KeyAction::FullRefresh => self.ui.pending_cmds.push(crate::cmd::Cmd::RecheckOpen),
+            KeyAction::Refresh => self.ctx.report(self.ctx.engine.refresh()),
+            KeyAction::FullRefresh => self.ctx.report(self.ctx.engine.recheck_open()),
             KeyAction::FilterMenu => self.action_show_filter_menu(),
             KeyAction::SortByField => self.action_sort_by_field(),
             KeyAction::ClearFilters => self.action_clear_filters(),
@@ -262,6 +233,13 @@ impl App {
     }
 }
 
+fn item_group(focused: Option<&ItemRef>) -> Option<&'static BindingGroup> {
+    focused.map(|item| match item.kind {
+        ItemKind::Issue => &issue_actions::ISSUE_ACTION_GROUP,
+        ItemKind::MergeRequest => &mr_actions::MR_ACTION_GROUP,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,30 +258,19 @@ mod tests {
     }
 
     /// Built the same way `active_groups` builds it.
-    fn chain(view: View, item: Option<&FocusedItem>) -> Vec<&'static BindingGroup> {
+    fn chain(view: View, item: Option<&ItemRef>) -> Vec<&'static BindingGroup> {
         let mut groups = Views::binding_groups(view).to_vec();
-        match item {
-            Some(FocusedItem::Issue { .. }) => groups.push(&issue_actions::ISSUE_ACTION_GROUP),
-            Some(FocusedItem::Mr { .. }) => groups.push(&mr_actions::MR_ACTION_GROUP),
-            None => {}
-        }
+        groups.extend(item_group(item));
         groups.extend(GLOBAL_GROUPS);
         groups
     }
 
-    fn an_issue() -> FocusedItem {
-        FocusedItem::Issue {
-            project: "g/p".into(),
-            id: "1".into(),
-            iid: "1".into(),
-        }
+    fn an_issue() -> ItemRef {
+        ItemRef::issue("g/p", "1")
     }
 
-    fn an_mr() -> FocusedItem {
-        FocusedItem::Mr {
-            project: "g/p".into(),
-            iid: "1".into(),
-        }
+    fn an_mr() -> ItemRef {
+        ItemRef::merge_request("g/p", "1")
     }
 
     fn key(c: char) -> KeyEvent {

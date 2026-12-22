@@ -1,19 +1,18 @@
-use glab_core::domain::{Item, ItemRef};
+use glab_core::domain::Item;
+use glab_engine::Store;
 
 use crate::cmd::EventResult;
 use crate::keybindings::KeyAction;
 use crate::script::ScriptItem;
-use crate::ui::components::{
-    chord_popup, conversation::draft_new_thread, input::CommentTarget, label_editor, picker,
-};
+use crate::ui::components::{chord_popup, conversation::draft_new_thread, label_editor, picker};
 
-use super::{AppCtx, AppData, AsyncMsg, Overlay, UiState, View};
+use super::{AppCtx, Overlay, UiState, View};
 
 pub fn handle_key(
     action: KeyAction,
     item: &impl Item,
     ctx: &AppCtx,
-    data: &AppData,
+    store: &Store,
     ui: &mut UiState,
 ) -> EventResult {
     match action {
@@ -24,21 +23,21 @@ pub fn handle_key(
         }
         KeyAction::OpenWith => open_with(ScriptItem::from_item(item), ctx, ui),
         KeyAction::EditLabels => {
-            let label_names: Vec<String> = data.labels.iter().map(|l| l.name.clone()).collect();
+            let label_names: Vec<String> = store.labels().iter().map(|l| l.name.clone()).collect();
             let issue_labels: Vec<Vec<String>> =
-                data.issues.iter().map(|i| i.labels.clone()).collect();
+                store.issues().iter().map(|i| i.labels.clone()).collect();
             ui.overlay = Overlay::LabelEditor {
                 state: label_editor::LabelEditorState::new(
                     label_names,
                     item.labels(),
-                    &data.label_usage,
+                    &ui.label_usage,
                     &issue_labels,
                     20,
                 ),
             };
         }
         KeyAction::EditAssignee => {
-            let members = ctx.config.all_members();
+            let members = ctx.config().all_members();
             ui.overlay = if matches!(ui.view, View::IssueDetail | View::MrDetail) {
                 Overlay::Picker {
                     state: picker::PickerState::new("Assignee", members, false),
@@ -72,38 +71,4 @@ pub fn open_with(item: ScriptItem, ctx: &AppCtx, ui: &mut UiState) {
         state: chord_popup::ChordState::new_for_names("Open with", ctx.scripts.openers.clone()),
         on_complete: Box::new(move |name, app| app.ctx.scripts.open(name, &item)),
     };
-}
-
-/// Re-lists the threads afterwards, so the view shows what the server kept.
-pub fn submit_comment(
-    item: &ItemRef,
-    body: &str,
-    target: CommentTarget,
-    ctx: &AppCtx,
-    ui: &mut UiState,
-) {
-    let body = body.to_string();
-    let (kind, project, iid) = (item.kind, item.project.clone(), item.iid.clone());
-
-    ui.loading = true;
-    ctx.spawn(|client| async move {
-        let written = match &target {
-            CommentTarget::Reply(discussion) => client
-                .reply_to_discussion(kind, &project, &iid, discussion, &body)
-                .await
-                .map(|_| ()),
-            CommentTarget::NewThread => client
-                .create_thread(kind, &project, &iid, &body)
-                .await
-                .map(|_| ()),
-            CommentTarget::Edit(note) => client
-                .update_note(kind, &project, &iid, *note, &body)
-                .await
-                .map(|_| ()),
-        };
-        if let Err(e) = written {
-            return AsyncMsg::ActionDone(Err(e));
-        }
-        AsyncMsg::DiscussionsLoaded(client.list_discussions(kind, &project, &iid).await)
-    });
 }

@@ -1,13 +1,14 @@
+use std::sync::Arc;
+
 use glab_core::domain::{Issue, Item, MergeRequest};
 use glab_core::domain::{ItemKind, ItemRef, RelatedItem, Relation};
 use ratatui::text::{Line, Span};
 
-use crate::app::Overlay;
-use crate::cmd::{Cmd, Effects, EventResult, GidOrRef};
+use crate::app::{App, Overlay};
+use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
 use crate::ui::components::detail_body::{self, DetailBody, Row};
 use crate::ui::components::{chord_popup::ChordState, picker::PickerState};
-use crate::ui::views::DetailCtx;
 use crate::ui::{styles, wrap};
 
 const ICON_RELATED: &str = "\u{21C4}";
@@ -17,28 +18,34 @@ const RELATION_WIDTH: usize = 11;
 /// Bubbles anything else, and anything aimed at a row holding no relation.
 pub fn handle_key(
     action: KeyAction,
-    cx: &DetailCtx<'_>,
+    item: &ItemRef,
     body: &DetailBody,
     overlay: &mut Overlay,
     fx: &mut Effects<'_>,
 ) -> EventResult {
     match action {
-        KeyAction::AddLink => *overlay = pick_relation(cx.kind, cx.gid.clone()),
+        KeyAction::AddLink => *overlay = pick_relation(item.clone()),
         KeyAction::RemoveLink => {
-            let Some(target) = at_cursor(cx.related, body).filter(|r| r.is_unlinkable(cx.kind))
-            else {
+            let engine = &fx.ctx.engine;
+            let store = engine.read();
+            let Some(target) = find_unlinkable(item.kind, store.related(item), body) else {
                 return EventResult::Bubble;
             };
-            fx.cmds.push(Cmd::RemoveLink {
-                kind: cx.kind,
-                gid: cx.gid.clone(),
-                target_gid: target.gid.clone(),
-                relation: target.relation,
-            });
+            fx.ctx.report(engine.remove_link(item, target));
         }
         _ => return EventResult::Bubble,
     }
     EventResult::Consumed
+}
+
+/// The relation under the cursor, if GitLab stores it as a link an item of
+/// `kind` can drop.
+fn find_unlinkable<'a>(
+    kind: ItemKind,
+    related: &'a [RelatedItem],
+    body: &DetailBody,
+) -> Option<&'a RelatedItem> {
+    at_cursor(related, body).filter(|r| r.is_unlinkable(kind))
 }
 
 pub fn at_cursor<'a>(related: &'a [RelatedItem], body: &DetailBody) -> Option<&'a RelatedItem> {
@@ -150,7 +157,8 @@ fn choices(kind: ItemKind) -> Vec<(&'static str, Choice)> {
 }
 
 /// The relation also decides what is picked from.
-fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
+fn pick_relation(item: ItemRef) -> Overlay {
+    let kind = item.kind;
     let choices = choices(kind);
     let labels: Vec<String> = choices
         .iter()
@@ -162,31 +170,30 @@ fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
             let Some(&(label, choice)) = choices.iter().find(|(l, _)| *l == picked) else {
                 return;
             };
-            let gid = gid.clone();
+            let store = app.ctx.engine.read();
+            let (issues, mrs) = (store.issues(), store.mrs());
             app.ui.overlay = match choice {
                 Choice::Link(relation) => {
                     let rows = match kind {
-                        ItemKind::Issue => issue_rows(&app.data.issues, &gid),
-                        ItemKind::MergeRequest => mr_rows(&app.data.mrs, &gid),
+                        ItemKind::Issue => issue_rows(issues, &item),
+                        ItemKind::MergeRequest => mr_rows(mrs, &item),
                     };
-                    pick_target(label, kind, rows, move |target| Cmd::AddLink {
-                        kind,
-                        gid: gid.clone(),
-                        target,
-                        relation,
+                    pick_target(label, kind, rows, move |app, target| {
+                        let engine = &app.ctx.engine;
+                        app.ctx.report(engine.add_link(&item, &target, relation));
                     })
                 }
                 // The merge request holds the line, so each side picks the
                 // other kind.
                 Choice::Mention(relation) => {
                     let (target_kind, rows) = match kind {
-                        ItemKind::Issue => (ItemKind::MergeRequest, mr_rows(&app.data.mrs, &gid)),
-                        ItemKind::MergeRequest => {
-                            (ItemKind::Issue, issue_rows(&app.data.issues, &gid))
-                        }
+                        ItemKind::Issue => (ItemKind::MergeRequest, mr_rows(mrs, &item)),
+                        ItemKind::MergeRequest => (ItemKind::Issue, issue_rows(issues, &item)),
                     };
-                    pick_target(label, target_kind, rows, move |picked| {
-                        mention(kind, gid.clone(), picked, relation)
+                    pick_target(label, target_kind, rows, move |app, picked| {
+                        let (mr, target) = order_mention(item.clone(), picked);
+                        let engine = &app.ctx.engine;
+                        app.ctx.report(engine.mention_in_mr(&mr, &target, relation));
                     })
                 }
             };
@@ -194,28 +201,21 @@ fn pick_relation(kind: ItemKind, gid: String) -> Overlay {
     }
 }
 
-/// `kind` and `view_gid` are the view that asked, `picked` the other side;
-/// whichever is the merge request carries the line.
-fn mention(kind: ItemKind, view_gid: String, picked: GidOrRef, relation: Relation) -> Cmd {
-    let view = GidOrRef::Gid(view_gid);
-    let (mr, target) = if kind == ItemKind::MergeRequest {
+/// The merge request first: it carries the line, whichever side asked.
+fn order_mention(view: ItemRef, picked: ItemRef) -> (ItemRef, ItemRef) {
+    if view.kind == ItemKind::MergeRequest {
         (view, picked)
     } else {
         (picked, view)
-    };
-    Cmd::MentionInMr {
-        mr,
-        target,
-        relation,
     }
 }
 
-/// Label and gid travel together, so a pick is never read back out of a
+/// Label and item travel together, so a pick is never read back out of a
 /// label.
 struct TargetRow {
     label: String,
     subtitle: String,
-    gid: String,
+    item: ItemRef,
 }
 
 /// Also takes a typed reference or URL to an item of `target_kind`.
@@ -223,7 +223,7 @@ fn pick_target(
     label: &str,
     target_kind: ItemKind,
     rows: Vec<TargetRow>,
-    cmd: impl Fn(GidOrRef) -> Cmd + 'static,
+    link: impl Fn(&mut App, ItemRef) + 'static,
 ) -> Overlay {
     let (labels, subtitles): (Vec<String>, Vec<String>) = rows
         .iter()
@@ -241,14 +241,11 @@ fn pick_target(
             let Some(value) = values.first() else {
                 return;
             };
-            let target = match rows.iter().find(|r| &r.label == value) {
-                Some(row) => GidOrRef::Gid(row.gid.clone()),
-                None => match parse_as(value, target_kind) {
-                    Some(item) => GidOrRef::Ref(item),
-                    None => return,
-                },
-            };
-            app.ui.pending_cmds.push(cmd(target));
+            let listed = rows.iter().find(|r| &r.label == value);
+            let typed = || parse_as(value, target_kind);
+            if let Some(target) = listed.map(|r| r.item.clone()).or_else(typed) {
+                link(app, target);
+            }
         }),
     }
 }
@@ -261,20 +258,21 @@ fn parse_as(input: &str, kind: ItemKind) -> Option<ItemRef> {
 }
 
 /// An issue's custom status beats its raw state.
-fn issue_rows(issues: &[Issue], self_gid: &str) -> Vec<TargetRow> {
-    rows(issues, self_gid, |i| {
+fn issue_rows(issues: &[Arc<Issue>], this: &ItemRef) -> Vec<TargetRow> {
+    rows(issues, this, |i| {
         i.status_name().unwrap_or(&i.state).to_string()
     })
 }
 
-fn mr_rows(mrs: &[MergeRequest], self_gid: &str) -> Vec<TargetRow> {
-    rows(mrs, self_gid, |m| m.state.clone())
+fn mr_rows(mrs: &[Arc<MergeRequest>], this: &ItemRef) -> Vec<TargetRow> {
+    rows(mrs, this, |m| m.state.clone())
 }
 
-/// Leaves out the item itself: nothing relates to itself. Open items come
-/// first, each group in the order given.
-fn rows<T: Item>(items: &[T], self_gid: &str, state: impl Fn(&T) -> String) -> Vec<TargetRow> {
-    let mut items: Vec<&T> = items.iter().filter(|i| i.gid() != self_gid).collect();
+/// Leaves out `this`: nothing relates to itself. Open items come first, each
+/// group in the order given.
+fn rows<T: Item>(items: &[Arc<T>], this: &ItemRef, state: impl Fn(&T) -> String) -> Vec<TargetRow> {
+    let this = this.reference();
+    let mut items: Vec<&Arc<T>> = items.iter().filter(|i| i.reference() != this).collect();
     items.sort_by_key(|i| !i.is_open());
     items
         .into_iter()
@@ -288,7 +286,7 @@ fn rows<T: Item>(items: &[T], self_gid: &str, state: impl Fn(&T) -> String) -> V
             TargetRow {
                 label: format!("{}  {}", i.reference(), i.title()),
                 subtitle: state(i) + &who,
-                gid: i.gid().to_string(),
+                item: i.item_ref(),
             }
         })
         .collect()
@@ -298,12 +296,9 @@ fn rows<T: Item>(items: &[T], self_gid: &str, state: impl Fn(&T) -> String) -> V
 mod tests {
     use glab_core::domain::{ItemRef, RelatedItem, Relation};
 
-    use super::{Choice, at_cursor, choices, handle_key, mention, push};
+    use super::{Choice, at_cursor, choices, find_unlinkable, order_mention, push};
     use crate::app::Overlay;
-    use crate::cmd::{Cmd, Dirty, Effects, GidOrRef};
-    use crate::keybindings::KeyAction;
     use crate::ui::components::detail_body::{DetailBody, Row};
-    use crate::ui::views::DetailCtx;
     use glab_core::domain::ItemKind;
 
     fn related(relation: Relation, gid: &str, iid: &str) -> RelatedItem {
@@ -353,33 +348,12 @@ mod tests {
 
     #[test]
     fn a_mention_is_written_to_whichever_side_is_the_merge_request() {
-        const MR: &str = "gid://gitlab/MergeRequest/7";
-        const ISSUE: &str = "gid://gitlab/WorkItem/1";
-        let typed = ItemRef::from_reference("team/infra!7").expect("a full reference");
+        let mr = ItemRef::merge_request("team/infra", "7");
+        let issue = ItemRef::issue("team/infra", "1");
 
-        for (kind, view, picked) in [
-            (ItemKind::Issue, ISSUE, GidOrRef::Gid(MR.to_string())),
-            (ItemKind::MergeRequest, MR, GidOrRef::Gid(ISSUE.to_string())),
-            (ItemKind::Issue, ISSUE, GidOrRef::Ref(typed.clone())),
-        ] {
-            let Cmd::MentionInMr {
-                mr,
-                target,
-                relation,
-            } = mention(kind, view.to_string(), picked, Relation::Closes)
-            else {
-                panic!("a mention is a mention");
-            };
-            assert!(
-                matches!(&mr, GidOrRef::Gid(g) if g == MR)
-                    || matches!(&mr, GidOrRef::Ref(r) if *r == typed),
-                "the merge request is the side written: {mr:?}"
-            );
-            assert!(
-                matches!(&target, GidOrRef::Gid(g) if g == ISSUE),
-                "{target:?}"
-            );
-            assert_eq!(relation, Relation::Closes);
+        for (view, picked) in [(&issue, &mr), (&mr, &issue)] {
+            let written = order_mention(view.clone(), picked.clone());
+            assert_eq!(written, (mr.clone(), issue.clone()));
         }
     }
 
@@ -391,7 +365,7 @@ mod tests {
         let row = super::TargetRow {
             label: "team/infra!3  tracked".to_string(),
             subtitle: String::new(),
-            gid: "gid://gitlab/MergeRequest/3".to_string(),
+            item: ItemRef::merge_request("team/infra", "3"),
         };
         for (kind, input, accepted) in [
             (ItemKind::MergeRequest, "team/infra!7", true),
@@ -410,8 +384,7 @@ mod tests {
             (ItemKind::MergeRequest, "!7", false),
         ] {
             let rows = vec![super::TargetRow { ..row_clone(&row) }];
-            let Overlay::Picker { mut state, .. } =
-                super::pick_target("x", kind, rows, |_| Cmd::FetchAll)
+            let Overlay::Picker { mut state, .. } = super::pick_target("x", kind, rows, |_, _| {})
             else {
                 panic!("a picker");
             };
@@ -437,7 +410,7 @@ mod tests {
         super::TargetRow {
             label: row.label.clone(),
             subtitle: row.subtitle.clone(),
-            gid: row.gid.clone(),
+            item: row.item.clone(),
         }
     }
 
@@ -475,60 +448,37 @@ mod tests {
             related(Relation::RelatesTo, "gid://gitlab/WorkItem/7", "12"),
         ];
         let mut body = body(&items);
-        let mut overlay = Overlay::None;
-        let mut dirty = Dirty::default();
-        let mut redraw = false;
-
-        let mut unlink = |kind: ItemKind, body: &DetailBody, cmds: &mut Vec<Cmd>| {
-            let cx = DetailCtx {
-                kind,
-                gid: "gid://gitlab/WorkItem/1".to_string(),
-                related: &items,
-            };
-            let mut fx = Effects {
-                dirty: &mut dirty,
-                cmds,
-                needs_redraw: &mut redraw,
-            };
-            handle_key(KeyAction::RemoveLink, &cx, body, &mut overlay, &mut fx).handled()
-        };
-
         let rows: Vec<usize> = (0..body.rows().len())
             .filter(|&r| matches!(body.rows()[r], Row::Related(_)))
             .collect();
-        let mut cmds = Vec::new();
+        let unlinkable = |kind: ItemKind, body: &DetailBody| {
+            find_unlinkable(kind, &items, body).map(|r| r.gid.clone())
+        };
 
         body.set_cursor(rows[0]);
-        assert!(
-            !unlink(ItemKind::Issue, &body, &mut cmds),
+        assert_eq!(
+            unlinkable(ItemKind::Issue, &body),
+            None,
             "a derived relation has no link"
         );
 
         body.set_cursor(rows[1]);
-        assert!(
-            !unlink(ItemKind::Issue, &body, &mut cmds),
+        assert_eq!(
+            unlinkable(ItemKind::Issue, &body),
+            None,
             "a merge request is not a work item the mutation can name"
         );
 
         body.set_cursor(rows[2]);
-        assert!(
-            !unlink(ItemKind::MergeRequest, &body, &mut cmds),
+        assert_eq!(
+            unlinkable(ItemKind::MergeRequest, &body),
+            None,
             "a merge request holds no stored link to an issue"
         );
-        assert!(cmds.is_empty(), "{cmds:?}");
-
-        assert!(
-            unlink(ItemKind::Issue, &body, &mut cmds),
+        assert_eq!(
+            unlinkable(ItemKind::Issue, &body).as_deref(),
+            Some("gid://gitlab/WorkItem/7"),
             "a stored link between two issues can be dropped"
-        );
-        assert!(
-            matches!(
-                cmds.as_slice(),
-                [Cmd::RemoveLink { gid, target_gid, .. }]
-                    if gid == "gid://gitlab/WorkItem/1"
-                        && target_gid == "gid://gitlab/WorkItem/7"
-            ),
-            "{cmds:?}"
         );
     }
 
