@@ -1112,6 +1112,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "futures",
  "glab-api",
  "glab-config",
  "glab-core",
@@ -1120,6 +1121,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "wiremock",
 ]
 
 [[package]]

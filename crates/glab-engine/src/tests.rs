@@ -1,0 +1,347 @@
+//! The engine against a GitLab that answers from a few lists, with no UI
+//! and nothing on disk.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::any};
+
+use glab_api::GitLabClient;
+use glab_config::Config;
+use glab_core::domain::{Issue, ItemKind, ItemRef, MergeRequest};
+
+use crate::Engine;
+use crate::db::Db;
+use crate::store::Edit;
+
+#[derive(Default)]
+struct Gitlab {
+    /// `WorkItemFields` nodes.
+    issues: Vec<Value>,
+    /// `MrFields` nodes.
+    mrs: Vec<Value>,
+    /// By group.
+    iterations: HashMap<String, Vec<Value>>,
+    /// A query answered with an error.
+    broken: Option<&'static str>,
+    /// Each query's name and variables, in the order asked.
+    asked: Vec<(&'static str, Value)>,
+}
+
+const QUERIES: [&str; 6] = [
+    "listWorkItems",
+    "listAssignedIssues",
+    "listProjectMrs",
+    "listUserMrs",
+    "listIterations",
+    "fetchStatuses",
+];
+
+struct Fake(Arc<Mutex<Gitlab>>);
+
+fn page(nodes: &[Value]) -> Value {
+    json!({ "nodes": nodes, "pageInfo": { "hasNextPage": false, "endCursor": null } })
+}
+
+fn updated_at(node: &Value) -> DateTime<Utc> {
+    node["updatedAt"].as_str().unwrap().parse().unwrap()
+}
+
+/// What a walk document lists of `nodes` for the project in `vars[path]`:
+/// the named iids in full, or everything matching as reference and date.
+fn select(nodes: &[Value], vars: &Value, path: &str) -> Vec<Value> {
+    let project = vars[path].as_str().unwrap();
+    let in_project = |n: &&Value| n["reference"].as_str().unwrap().starts_with(project);
+    let mut nodes: Vec<&Value> = nodes.iter().filter(in_project).collect();
+    nodes.sort_by_key(|n| updated_at(n));
+    if let Some(iids) = vars["iids"].as_array() {
+        let named = nodes.into_iter().filter(|n| iids.contains(&n["iid"]));
+        return named.cloned().collect();
+    }
+    let after = vars["updatedAfter"]
+        .as_str()
+        .map(|at| at.parse::<DateTime<Utc>>().unwrap());
+    let is_open = |n: &Value| {
+        n["state"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .starts_with("open")
+    };
+    nodes
+        .into_iter()
+        .filter(|n| vars["state"].is_null() || is_open(n))
+        .filter(|n| after.is_none_or(|after| updated_at(n) > after))
+        .map(|n| json!({ "reference": n["reference"], "updatedAt": n["updatedAt"] }))
+        .collect()
+}
+
+impl Respond for Fake {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let mut gitlab = self.0.lock().unwrap();
+        if request.url.path().contains("/api/v4/") {
+            return ResponseTemplate::new(200).set_body_json(json!([]));
+        }
+        let body: Value = request.body_json().unwrap();
+        let (query, vars) = (body["query"].as_str().unwrap(), &body["variables"]);
+        let name = QUERIES
+            .into_iter()
+            .find(|name| query.contains(name))
+            .unwrap();
+        gitlab.asked.push((name, vars.clone()));
+        if gitlab.broken == Some(name) {
+            let errors = json!({ "data": null, "errors": [{ "message": "broken" }] });
+            return ResponseTemplate::new(200).set_body_json(errors);
+        }
+        let data = match name {
+            "listWorkItems" => {
+                json!({ "namespace": { "workItems": page(&select(&gitlab.issues, vars, "path")) } })
+            }
+            "listProjectMrs" => {
+                let mrs = select(&gitlab.mrs, vars, "projectPath");
+                json!({ "project": { "mergeRequests": page(&mrs) } })
+            }
+            "listAssignedIssues" => json!({ "issues": page(&[]) }),
+            "listUserMrs" => json!({ "user": { "authoredMergeRequests": page(&[]) } }),
+            "listIterations" => {
+                let group = vars["path"].as_str().unwrap();
+                let iterations = gitlab.iterations.get(group).cloned().unwrap_or_default();
+                json!({ "group": { "iterations": page(&iterations) } })
+            }
+            _ => json!({ "namespace": null }),
+        };
+        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+    }
+}
+
+fn work_item(reference: &str, state: &str, updated_at: &str) -> Value {
+    let iid = reference.rsplit_once('#').unwrap().1;
+    json!({
+        "id": format!("gid://gitlab/WorkItem/{iid}"),
+        "iid": iid,
+        "title": "an issue",
+        "state": state,
+        "author": null,
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": updated_at,
+        "closedAt": null,
+        "webUrl": "https://gitlab.test/issue",
+        "reference": reference,
+        "widgets": [],
+    })
+}
+
+fn mr_node(iid: &str, state: &str, updated_at: &str) -> Value {
+    let fixture = include_str!("../../glab-core/tests/mr_graphql_response.json");
+    let mut node: Value = serde_json::from_str(fixture).unwrap();
+    node["iid"] = json!(iid);
+    node["id"] = json!(format!("gid://gitlab/MergeRequest/{iid}"));
+    node["reference"] = json!(format!("g/p!{iid}"));
+    node["state"] = json!(state);
+    node["updatedAt"] = json!(updated_at);
+    node
+}
+
+struct Lab {
+    rt: Runtime,
+    gitlab: Arc<Mutex<Gitlab>>,
+    engine: Engine,
+    _server: MockServer,
+}
+
+impl Lab {
+    /// One team tracking `g/p`, unless `teams` says otherwise.
+    fn new(teams: Option<Value>) -> Self {
+        let rt = Runtime::new().unwrap();
+        let gitlab = Arc::new(Mutex::new(Gitlab::default()));
+        let server = rt.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(any())
+                .respond_with(Fake(gitlab.clone()))
+                .mount(&server)
+                .await;
+            server
+        });
+        let teams = teams.unwrap_or_else(
+            || json!([{ "name": "a", "members": [], "tracking_projects": ["g/p"] }]),
+        );
+        let config: Config = serde_json::from_value(json!({
+            "gitlab_url": server.uri(), "token": "t", "me": "me", "teams": teams,
+        }))
+        .unwrap();
+        let client = GitLabClient::new(&config.gitlab_url, &config.token).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let engine = Engine::build(config, client, db, rt.handle().clone()).unwrap();
+        Self {
+            rt,
+            gitlab,
+            engine,
+            _server: server,
+        }
+    }
+
+    fn gitlab(&self) -> std::sync::MutexGuard<'_, Gitlab> {
+        self.gitlab.lock().unwrap()
+    }
+
+    fn state_of(&self, item: &ItemRef) -> Option<String> {
+        let store = self.engine.read();
+        match item.kind {
+            ItemKind::Issue => store.find_issue(item).map(|i| i.state.clone()),
+            ItemKind::MergeRequest => store.find_mr(item).map(|m| m.state.clone()),
+        }
+    }
+}
+
+const NOON: &str = "2026-01-01T12:00:00Z";
+
+#[test]
+fn an_edit_is_shown_and_never_stored() {
+    let lab = Lab::new(None);
+    let item = ItemRef::issue("g/p", "7");
+    lab.engine.upsert(vec![Issue {
+        iid: "7".into(),
+        reference: "g/p#7".into(),
+        state: "opened".into(),
+        ..Default::default()
+    }]);
+    let ticks = *lab.engine.subscribe().borrow();
+
+    lab.engine
+        .write(|store| store.add_edit(&item, Edit::State("closed")));
+
+    assert_eq!(lab.state_of(&item).as_deref(), Some("closed"));
+    assert_eq!(*lab.engine.subscribe().borrow(), ticks + 1);
+    let stored: Vec<Issue> = lab.engine.db().load_items(ItemKind::Issue).unwrap();
+    assert_eq!(stored[0].state, "opened");
+
+    lab.engine.remove(&item);
+    assert_eq!(lab.state_of(&item), None);
+    let stored: Vec<Issue> = lab.engine.db().load_items(ItemKind::Issue).unwrap();
+    assert!(stored.is_empty());
+}
+
+#[test]
+fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
+    let lab = Lab::new(None);
+    {
+        let mut gitlab = lab.gitlab();
+        gitlab.issues.push(work_item("g/p#1", "OPEN", NOON));
+        gitlab.mrs.push(mr_node("5", "opened", NOON));
+        gitlab.broken = Some("listProjectMrs");
+    }
+
+    let failed = lab.rt.block_on(lab.engine.refresh());
+
+    assert!(failed.is_err());
+    assert!(lab.engine.read().status().last_error.is_some());
+    let issue = ItemRef::issue("g/p", "1");
+    assert_eq!(lab.state_of(&issue).as_deref(), Some("opened"));
+    assert_eq!(lab.state_of(&ItemRef::merge_request("g/p", "5")), None);
+
+    lab.gitlab().broken = None;
+    lab.gitlab().asked.clear();
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
+
+    assert!(lab.engine.read().status().last_error.is_none());
+    assert_eq!(
+        lab.state_of(&ItemRef::merge_request("g/p", "5")).as_deref(),
+        Some("opened")
+    );
+    // The issue walk asks only for what changed after the issue it stored,
+    // a second back, and reads nothing in full.
+    let gitlab = lab.gitlab();
+    let issues: Vec<&Value> = gitlab
+        .asked
+        .iter()
+        .filter(|(name, _)| *name == "listWorkItems")
+        .map(|(_, vars)| vars)
+        .collect();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["updatedAfter"], "2026-01-01T11:59:59+00:00");
+}
+
+#[test]
+fn an_open_issue_no_walk_lists_is_read_again() {
+    let lab = Lab::new(None);
+    let item = ItemRef::issue("x/y", "3");
+    lab.engine.upsert(vec![Issue {
+        iid: "3".into(),
+        reference: "x/y#3".into(),
+        state: "opened".into(),
+        ..Default::default()
+    }]);
+    lab.gitlab().issues.push(work_item("x/y#3", "CLOSED", NOON));
+
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
+
+    assert_eq!(lab.state_of(&item).as_deref(), Some("closed"));
+}
+
+#[test]
+fn a_recheck_drops_what_gitlab_no_longer_has() {
+    let lab = Lab::new(None);
+    let mr = |iid: &str| MergeRequest {
+        iid: iid.into(),
+        reference: format!("g/p!{iid}"),
+        state: "opened".into(),
+        updated_at: NOON.parse().unwrap(),
+        ..Default::default()
+    };
+    lab.engine.upsert(vec![mr("1"), mr("9")]);
+    // Same `updatedAt` as the stored copy: only a full read shows the merge.
+    lab.gitlab().mrs.push(mr_node("1", "opened", NOON));
+
+    lab.rt.block_on(lab.engine.recheck_open()).unwrap();
+
+    assert_eq!(lab.state_of(&ItemRef::merge_request("g/p", "9")), None);
+    assert!(lab.state_of(&ItemRef::merge_request("g/p", "1")).is_some());
+    let stored: Vec<MergeRequest> = lab.engine.db().load_items(ItemKind::MergeRequest).unwrap();
+    assert_eq!(stored.len(), 1);
+    let full_reads = lab
+        .gitlab()
+        .asked
+        .iter()
+        .filter(|(_, vars)| vars["iids"].is_array())
+        .count();
+    assert_eq!(full_reads, 1, "the listed merge request is read in full");
+}
+
+#[test]
+fn iterations_are_kept_for_every_teams_group() {
+    let lab = Lab::new(Some(json!([
+        { "name": "a", "members": [], "tracking_projects": ["one/app"] },
+        { "name": "b", "members": [], "tracking_projects": ["two/app"] },
+    ])));
+    let iteration = |id: &str| json!({ "id": id, "title": null, "startDate": null, "dueDate": null, "state": "current" });
+    lab.gitlab()
+        .iterations
+        .insert("one".into(), vec![iteration("i1")]);
+    lab.gitlab()
+        .iterations
+        .insert("two".into(), vec![iteration("i2")]);
+
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
+
+    let store = lab.engine.read();
+    assert_eq!(store.find_current_iteration("one").unwrap().id, "i1");
+    assert_eq!(store.find_current_iteration("two").unwrap().id, "i2");
+}
+
+/// What a gpui host needs: no tokio context on the awaiting thread.
+#[test]
+fn a_call_and_a_tick_can_be_awaited_from_any_executor() {
+    let lab = Lab::new(None);
+    lab.gitlab().issues.push(work_item("g/p#1", "OPEN", NOON));
+    let mut ticks = lab.engine.subscribe();
+
+    futures::executor::block_on(async {
+        lab.engine.refresh().await.unwrap();
+        ticks.changed().await.unwrap();
+    });
+
+    assert_eq!(lab.engine.read().issues().len(), 1);
+}

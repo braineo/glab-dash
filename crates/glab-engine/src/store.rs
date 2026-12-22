@@ -26,17 +26,13 @@ pub(crate) enum Edit {
 pub(crate) trait Synced:
     Item + Clone + Serialize + DeserializeOwned + Send + Sync + 'static
 {
-    const KIND: ItemKind;
     fn updated_at(&self) -> DateTime<Utc>;
     fn apply(&mut self, edit: &Edit);
-    fn items(store: &Store) -> &Items<Self>;
     /// The items and their revision counter.
     fn items_mut(store: &mut Store) -> (&mut Items<Self>, &mut u64);
 }
 
 impl Synced for Issue {
-    const KIND: ItemKind = ItemKind::Issue;
-
     fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
     }
@@ -51,18 +47,12 @@ impl Synced for Issue {
         }
     }
 
-    fn items(store: &Store) -> &Items<Self> {
-        &store.issues
-    }
-
     fn items_mut(store: &mut Store) -> (&mut Items<Self>, &mut u64) {
         (&mut store.issues, &mut store.revisions.issues)
     }
 }
 
 impl Synced for MergeRequest {
-    const KIND: ItemKind = ItemKind::MergeRequest;
-
     fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
     }
@@ -74,10 +64,6 @@ impl Synced for MergeRequest {
             Edit::Assignees(users) => self.assignees.clone_from(users),
             Edit::Status(_) | Edit::Iteration(_) => {}
         }
-    }
-
-    fn items(store: &Store) -> &Items<Self> {
-        &store.mrs
     }
 
     fn items_mut(store: &mut Store) -> (&mut Items<Self>, &mut u64) {
@@ -113,6 +99,13 @@ impl<T: Synced> Items<T> {
     /// What the server last said, whatever edits show over it.
     pub(crate) fn find_server(&self, item: &ItemRef) -> Option<&Arc<T>> {
         self.server.get(item).or_else(|| self.find(item))
+    }
+
+    fn list_server(&self) -> impl Iterator<Item = &Arc<T>> {
+        let server = |shown: &Arc<T>| self.server.get(&shown.item_ref());
+        self.list
+            .iter()
+            .map(move |shown| server(shown).unwrap_or(shown))
     }
 
     /// Keeps whichever copy is newer, so a slow page cannot undo a later one,
@@ -294,10 +287,10 @@ impl Store {
         self.iterations(group).iter().find(|i| i.state == "current")
     }
 
-    /// `None` until the project's statuses have been read; empty for a
-    /// project that defines none.
-    pub fn statuses(&self, project: &str) -> Option<&[WorkItemStatus]> {
-        self.meta.statuses.get(project).map(Vec::as_slice)
+    /// Empty for a project that defines none, or whose statuses have not
+    /// been read.
+    pub fn statuses(&self, project: &str) -> &[WorkItemStatus] {
+        self.meta.statuses.get(project).map_or(&[], Vec::as_slice)
     }
 
     /// When each issue, by id, joined the iteration.
@@ -320,6 +313,25 @@ impl Store {
 
     pub fn revisions(&self) -> Revisions {
         self.revisions
+    }
+
+    /// True when the server's copy of `item` is missing or older than
+    /// `listed`, at the second precision `Items::upsert` explains.
+    pub(crate) fn is_behind(&self, item: &ItemRef, listed: DateTime<Utc>) -> bool {
+        let stored = match item.kind {
+            ItemKind::Issue => self.issues.find_server(item).map(|i| i.updated_at),
+            ItemKind::MergeRequest => self.mrs.find_server(item).map(|m| m.updated_at),
+        };
+        stored.is_none_or(|stored| stored.timestamp() < listed.timestamp())
+    }
+
+    /// Every item the server last said was open.
+    pub(crate) fn list_open(&self) -> impl Iterator<Item = ItemRef> {
+        let issues = self.issues.list_server().filter(|i| i.is_open());
+        let mrs = self.mrs.list_server().filter(|m| m.is_open());
+        issues
+            .map(|i| i.item_ref())
+            .chain(mrs.map(|m| m.item_ref()))
     }
 
     pub(crate) fn meta(&self) -> &Meta {

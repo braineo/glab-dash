@@ -13,6 +13,7 @@
 
 mod db;
 mod store;
+mod sync;
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
@@ -28,6 +29,7 @@ use glab_core::domain::{Issue, ItemKind, ItemRef, MergeRequest};
 use db::Db;
 use store::Synced;
 pub use store::{Revisions, Store, SyncStatus};
+use sync::{WALKS, WalkSync};
 
 const META: &str = "meta";
 const POISONED: &str = "no holder panics";
@@ -44,6 +46,9 @@ struct Inner {
     /// two writers cannot store their copies in the other order.
     db: Mutex<Db>,
     changed: watch::Sender<u64>,
+    walks: Mutex<Vec<WalkSync>>,
+    refreshing: tokio::sync::Mutex<()>,
+    rechecking: tokio::sync::Mutex<()>,
 }
 
 impl Engine {
@@ -64,7 +69,9 @@ impl Engine {
                 .to_string();
         }
         let db = Db::open().context("Failed to open database")?;
-        Self::build(config, client, db, rt)
+        let engine = Self::build(config, client, db, rt)?;
+        engine.start();
+        Ok(engine)
     }
 
     fn build(config: Config, client: GitLabClient, db: Db, rt: Handle) -> Result<Self> {
@@ -74,6 +81,9 @@ impl Engine {
         if let Some(meta) = db.get_kv(META)? {
             store.set_meta(meta);
         }
+        let stored: Vec<WalkSync> = db.get_kv(WALKS)?.unwrap_or_default();
+        let walks = sync::list_walks(&config, &stored);
+        store.set_status(|s| s.walks = (0, walks.len()));
         Ok(Self(Arc::new(Inner {
             config,
             client,
@@ -81,6 +91,9 @@ impl Engine {
             store: RwLock::new(store),
             db: Mutex::new(db),
             changed: watch::Sender::new(0),
+            walks: Mutex::new(walks),
+            refreshing: tokio::sync::Mutex::new(()),
+            rechecking: tokio::sync::Mutex::new(()),
         })))
     }
 
@@ -109,6 +122,21 @@ impl Engine {
 
     fn db(&self) -> MutexGuard<'_, Db> {
         self.0.db.lock().expect(POISONED)
+    }
+
+    fn walks(&self) -> MutexGuard<'_, Vec<WalkSync>> {
+        self.0.walks.lock().expect(POISONED)
+    }
+
+    /// Runs `work` on the engine's runtime: the caller may be on any
+    /// executor, and dropping what it awaits does not stop the work.
+    async fn offload<T, Fut>(&self, work: impl FnOnce(Engine) -> Fut) -> Result<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let work = self.0.rt.spawn(work(self.clone()));
+        work.await.context("the engine's task did not finish")?
     }
 
     /// Changes the store, then tells the subscribers.
@@ -152,48 +180,4 @@ fn log_failure(what: &str, written: Result<()>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use store::Edit;
-
-    fn engine() -> Engine {
-        let config: Config = serde_json::from_value(serde_json::json!({
-            "gitlab_url": "http://localhost:0", "token": "t", "me": "me",
-        }))
-        .unwrap();
-        let client = GitLabClient::new(&config.gitlab_url, &config.token).unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        Engine::build(
-            config,
-            client,
-            Db::open_in_memory().unwrap(),
-            rt.handle().clone(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn an_edit_is_shown_and_never_stored() {
-        let engine = engine();
-        let item = ItemRef::issue("g/p", "7");
-        engine.upsert(vec![Issue {
-            iid: "7".into(),
-            reference: "g/p#7".into(),
-            state: "opened".into(),
-            ..Default::default()
-        }]);
-        let ticks = *engine.subscribe().borrow();
-
-        engine.write(|store| store.add_edit(&item, Edit::State("closed")));
-
-        assert_eq!(engine.read().find_issue(&item).unwrap().state, "closed");
-        assert_eq!(*engine.subscribe().borrow(), ticks + 1);
-        let stored: Vec<Issue> = engine.db().load_items(ItemKind::Issue).unwrap();
-        assert_eq!(stored[0].state, "opened");
-
-        engine.remove(&item);
-        assert!(engine.read().issues().is_empty());
-        let stored: Vec<Issue> = engine.db().load_items(ItemKind::Issue).unwrap();
-        assert!(stored.is_empty());
-    }
-}
+mod tests;
