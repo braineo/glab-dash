@@ -15,23 +15,6 @@ use crate::client::{
 };
 use crate::wire::{UpdatedAtQuery, WorkItem, WorkItemsQuery};
 
-/// Deserialized straight into [`glab_core::domain::Issue`].
-const ISSUE_FIELDS: &str = r"
-    fragment IssueFields on Issue {
-        id iid title state
-        author { ...UserFields }
-        assignees { nodes { ...UserFields } }
-        labels { nodes { title } }
-        milestone { title }
-        createdAt updatedAt closedAt webUrl description
-        userNotesCount
-        reference(full: true)
-        status { name category }
-        iteration { id title startDate dueDate state }
-        weight
-    }
-";
-
 const WORK_ITEM_FIELDS: &str = r"
     fragment WorkItemFields on WorkItem {
         id iid title state
@@ -77,14 +60,11 @@ pub enum IssueState {
 /// point it can resume from.
 struct IssueWalk {
     op: &'static str,
-    query: String,
     updated_at_query: String,
     variables: fn(&str, Option<IssueState>, Option<&str>, Option<&str>) -> Value,
 }
 
-/// `$iids` is left null by `variables`, which asks for every issue.
-fn namespace_walk() -> IssueWalk {
-    let doc = r"
+const NAMESPACE_DOC: &str = r"
         query listWorkItems($path: ID!, $state: IssuableState, $updatedAfter: Time, $iids: [String!], $after: String, $first: Int) {
             namespace(fullPath: $path) {
                 workItems(
@@ -103,10 +83,12 @@ fn namespace_walk() -> IssueWalk {
             }
         }
     ";
+
+/// `$iids` is left null by `variables`, which asks for every issue.
+fn namespace_walk() -> IssueWalk {
     IssueWalk {
         op: "listWorkItems",
-        query: document(doc, WORK_ITEM_FIELDS),
-        updated_at_query: select_updated_at(doc, "...WorkItemFields"),
+        updated_at_query: select_updated_at(NAMESPACE_DOC, "...WorkItemFields"),
         variables: |namespace, state, updated_after, after| {
             serde_json::json!({
                 "path": namespace,
@@ -131,15 +113,14 @@ fn assigned_walk() -> IssueWalk {
                 first: $first
                 sort: UPDATED_ASC
             ) {
-                nodes { ...IssueFields }
+                nodes { reference(full: true) updatedAt }
                 pageInfo { hasNextPage endCursor }
             }
         }
     ";
     IssueWalk {
         op: "listAssignedIssues",
-        query: document(doc, ISSUE_FIELDS),
-        updated_at_query: select_updated_at(doc, "...IssueFields"),
+        updated_at_query: doc.to_string(),
         variables: |member, state, updated_after, after| {
             serde_json::json!({
                 "assigneeUsernames": [member],
@@ -193,7 +174,7 @@ impl GitLabClient {
         let variables = walk.variables;
         self.walk_each::<Issue, WorkItemsQuery>(
             walk.op,
-            walk.query,
+            document(NAMESPACE_DOC, WORK_ITEM_FIELDS),
             &projects,
             |i| &i.id,
             move |project, after| {

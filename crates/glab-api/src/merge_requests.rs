@@ -79,14 +79,11 @@ impl UserMrRole {
 /// stored is a point it can resume from.
 struct MrWalk {
     op: &'static str,
-    query: String,
     updated_at_query: String,
     variables: fn(&str, Option<MrState>, Option<&str>, Option<&str>) -> Value,
 }
 
-/// `$iids` is left null by `variables`, which asks for every merge request.
-fn project_walk() -> MrWalk {
-    let doc = r"
+const PROJECT_DOC: &str = r"
         query listProjectMrs($projectPath: ID!, $state: MergeRequestState, $updatedAfter: Time, $iids: [String!], $after: String, $first: Int) {
             project(fullPath: $projectPath) {
                 mergeRequests(
@@ -103,10 +100,12 @@ fn project_walk() -> MrWalk {
             }
         }
     ";
+
+/// `$iids` is left null by `variables`, which asks for every merge request.
+fn project_walk() -> MrWalk {
     MrWalk {
         op: "listProjectMrs",
-        query: document(doc, MR_FIELDS),
-        updated_at_query: select_updated_at(doc, "...MrFields"),
+        updated_at_query: select_updated_at(PROJECT_DOC, "...MrFields"),
         variables: |project, state, updated_after, after| {
             serde_json::json!({
                 "projectPath": project,
@@ -125,7 +124,7 @@ fn user_walk(role: UserMrRole) -> MrWalk {
         query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
             user(username: $username) {{
                 {field}(state: $state, after: $after, updatedAfter: $updatedAfter, first: $first, sort: UPDATED_ASC) {{
-                    nodes {{ ...MrFields }}
+                    nodes {{ reference(full: true) updatedAt }}
                     pageInfo {{ hasNextPage endCursor }}
                 }}
             }}
@@ -135,8 +134,7 @@ fn user_walk(role: UserMrRole) -> MrWalk {
     );
     MrWalk {
         op: "listUserMrs",
-        query: document(&doc, MR_FIELDS),
-        updated_at_query: select_updated_at(&doc, "...MrFields"),
+        updated_at_query: doc,
         variables: |member, state, updated_after, after| {
             serde_json::json!({
                 "username": member,
@@ -188,7 +186,7 @@ impl GitLabClient {
         let variables = walk.variables;
         self.walk_each::<MergeRequest, ProjectMrsQuery>(
             walk.op,
-            walk.query,
+            document(PROJECT_DOC, MR_FIELDS),
             &projects,
             |m| &m.id,
             move |project, after| {
