@@ -85,13 +85,13 @@ end)
 return { --[[ settings ]] }
 ```
 
-| | |
-|---|---|
-| `glab.opener(name, fn)` | a menu entry; `fn(item)` runs when picked |
-| `glab.spawn(argv, {cwd=})` | starts a program and does not wait |
-| `glab.run(argv, {cwd=})` | waits, without freezing the UI; returns `ok, stdout, stderr` |
-| `glab.notify(...)` | writes to the status line |
-| `glab.os` | `"linux"` or `"macos"` |
+|                            |                                                              |
+| -------------------------- | ------------------------------------------------------------ |
+| `glab.opener(name, fn)`    | a menu entry; `fn(item)` runs when picked                    |
+| `glab.spawn(argv, {cwd=})` | starts a program and does not wait                           |
+| `glab.run(argv, {cwd=})`   | waits, without freezing the UI; returns `ok, stdout, stderr` |
+| `glab.notify(...)`         | writes to the status line                                    |
+| `glab.os`                  | `"linux"` or `"macos"`                                       |
 
 `item` has `kind` (`issue` / `merge_request`), `project`, `iid`, `reference`,
 `title`, `state`, `url`, `labels`, and on a merge request `source_branch` and
@@ -124,12 +124,12 @@ filters = {
 
 Switch views with number keys:
 
-| Key | View | Description |
-|-----|------|-------------|
-| `1` | Dashboard | Iteration board with health metrics |
-| `2` | Issues | All tracked issues |
-| `3` | Merge Requests | All tracked MRs |
-| `4` | Planning | Issues grouped by iteration |
+| Key | View           | Description                         |
+| --- | -------------- | ----------------------------------- |
+| `1` | Dashboard      | Iteration board with health metrics |
+| `2` | Issues         | All tracked issues                  |
+| `3` | Merge Requests | All tracked MRs                     |
+| `4` | Planning       | Issues grouped by iteration         |
 
 ## Key Bindings
 
@@ -137,72 +137,72 @@ Press `?` in any view to see the full help overlay.
 
 ### Global
 
-| Key | Action |
-|-----|--------|
-| `1-4` | Switch view |
-| `q` / `Ctrl+c` | Quit |
-| `Esc` | Go back / close overlay |
-| `?` | Toggle help |
-| `t` | Switch team |
-| `E` | Show last error |
+| Key            | Action                  |
+| -------------- | ----------------------- |
+| `1-4`          | Switch view             |
+| `q` / `Ctrl+c` | Quit                    |
+| `Esc`          | Go back / close overlay |
+| `?`            | Toggle help             |
+| `t`            | Switch team             |
+| `E`            | Show last error         |
 
 ### Lists (Issues, MRs, Planning, Dashboard)
 
-| Key | Action |
-|-----|--------|
-| `j/k` | Move down/up |
-| `g/G` | Jump to top/bottom |
-| `Ctrl+d/u` | Page down/up |
-| `Enter` | Open detail view |
-| `/` | Fuzzy search |
-| `r` | Refresh |
-| `R` | Full refresh (re-fetch all) |
-| `o` | Open in browser |
-| `f` | Filter menu |
-| `F` | Clear all filters |
-| `S` | Sort by field |
-| `Tab` | Focus filter bar |
+| Key        | Action                      |
+| ---------- | --------------------------- |
+| `j/k`      | Move down/up                |
+| `g/G`      | Jump to top/bottom          |
+| `Ctrl+d/u` | Page down/up                |
+| `Enter`    | Open detail view            |
+| `/`        | Fuzzy search                |
+| `r`        | Refresh                     |
+| `R`        | Full refresh (re-fetch all) |
+| `o`        | Open in browser             |
+| `f`        | Filter menu                 |
+| `F`        | Clear all filters           |
+| `S`        | Sort by field               |
+| `Tab`      | Focus filter bar            |
 
 ### Issue Actions
 
-| Key | Action |
-|-----|--------|
-| `s` | Set status |
-| `x` | Close / Reopen |
-| `l` | Set labels |
-| `a` | Set assignee |
-| `c` | Add comment |
+| Key | Action            |
+| --- | ----------------- |
+| `s` | Set status        |
+| `x` | Close / Reopen    |
+| `l` | Set labels        |
+| `a` | Set assignee      |
+| `c` | Add comment       |
 | `i` | Move to iteration |
-| `o` | Open in browser |
-| `O` | Open with… |
+| `o` | Open in browser   |
+| `O` | Open with…        |
 
 ### MR Actions
 
-| Key | Action |
-|-----|--------|
-| `A` | Approve MR |
-| `M` | Merge MR |
-| `x` | Close MR |
-| `l` | Set labels |
-| `a` | Set assignee |
-| `c` | Add comment |
+| Key | Action          |
+| --- | --------------- |
+| `A` | Approve MR      |
+| `M` | Merge MR        |
+| `x` | Close MR        |
+| `l` | Set labels      |
+| `a` | Set assignee    |
+| `c` | Add comment     |
 | `o` | Open in browser |
-| `O` | Open with… |
+| `O` | Open with…      |
 
 ### Detail View
 
-| Key | Action |
-|-----|--------|
-| `j/k` | Scroll down/up |
-| `o` | Open in browser |
-| `r` | Reply to thread (or new comment if no threads) |
+| Key   | Action                                         |
+| ----- | ---------------------------------------------- |
+| `j/k` | Scroll down/up                                 |
+| `o`   | Open in browser                                |
+| `r`   | Reply to thread (or new comment if no threads) |
 
 ### Dashboard
 
-| Key | Action |
-|-----|--------|
+| Key   | Action                            |
+| ----- | --------------------------------- |
 | `Tab` | Toggle health panel / board focus |
-| `[/]` | Switch column |
+| `[/]` | Switch column                     |
 
 ## Data & Cache
 
