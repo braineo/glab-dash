@@ -2,6 +2,7 @@ use glab_core::domain::{Item, ItemRef};
 
 use crate::cmd::EventResult;
 use crate::keybindings::KeyAction;
+use crate::script::ScriptItem;
 use crate::ui::components::{
     chord_popup, conversation::draft_new_thread, input::CommentTarget, label_editor, picker,
 };
@@ -21,6 +22,7 @@ pub fn handle_key(
                 let _ = open::that_detached(url);
             }
         }
+        KeyAction::OpenWith => open_with(ScriptItem::from_item(item), ctx, ui),
         KeyAction::EditLabels => {
             let label_names: Vec<String> = data.labels.iter().map(|l| l.name.clone()).collect();
             let issue_labels: Vec<Vec<String>> =
@@ -59,6 +61,17 @@ pub fn handle_key(
         _ => return EventResult::Bubble,
     }
     EventResult::Consumed
+}
+
+pub fn open_with(item: ScriptItem, ctx: &AppCtx, ui: &mut UiState) {
+    if ctx.scripts.openers.is_empty() {
+        ui.error = Some("No openers: add glab.opener(name, fn) to config.lua".to_string());
+        return;
+    }
+    ui.overlay = Overlay::Chord {
+        state: chord_popup::ChordState::new_for_names("Open with", ctx.scripts.openers.clone()),
+        on_complete: Box::new(move |name, app| app.ctx.scripts.open(name, &item)),
+    };
 }
 
 /// Re-lists the threads afterwards, so the view shows what the server kept.

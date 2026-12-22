@@ -28,6 +28,7 @@ pub struct StatusBarProps<'a> {
     pub item_count: usize,
     pub loading: bool,
     pub error: Option<&'a str>,
+    pub notice: Option<&'a str>,
     pub last_fetched_at: Option<u64>,
     pub last_fetch_ms: Option<u64>,
     pub background: Option<String>,
@@ -63,6 +64,8 @@ pub fn render(frame: &mut Frame, area: Rect, props: &StatusBarProps) {
             format!("{} {err}", styles::ICON_CLOSED),
             styles::error_style(),
         ));
+    } else if let Some(notice) = props.notice {
+        spans.push(Span::styled(notice.to_string(), styles::fg(styles::text())));
     } else {
         spans.push(Span::styled(
             format!("{} items", props.item_count),

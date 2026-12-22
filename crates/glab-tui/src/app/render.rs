@@ -160,6 +160,7 @@ impl App {
                 item_count,
                 loading: self.ui.loading,
                 error: self.ui.error.as_deref(),
+                notice: self.ui.notice.as_deref(),
                 last_fetched_at: self.ui.last_fetched_at,
                 last_fetch_ms: self.ui.last_fetch_ms,
                 background: self.show_background_work(),

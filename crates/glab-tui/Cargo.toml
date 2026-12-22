@@ -16,6 +16,7 @@ glab-api.workspace = true
 glab-config.workspace = true
 glab-core.workspace = true
 fuzzy-matcher.workspace = true
+mlua.workspace = true
 open.workspace = true
 palette.workspace = true
 ratatui.workspace = true

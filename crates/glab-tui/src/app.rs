@@ -164,6 +164,8 @@ pub enum AsyncMsg {
     IterationUpdated(Result<()>, String, Option<Iteration>),
     /// `issue_id` → `added_to_iteration_at`
     UnplannedWorkLoaded(Result<std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>>),
+    /// From `glab.notify`.
+    Notice(String),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -177,6 +179,7 @@ pub enum FetchState {
 pub struct AppCtx {
     pub config: Config,
     pub comment_filter: CommentFilter,
+    pub scripts: crate::script::Scripts,
     pub client: GitLabClient,
     pub async_tx: mpsc::UnboundedSender<AsyncMsg>,
     pub db: Db,
@@ -225,6 +228,8 @@ pub struct UiState {
     pub active_team: Option<usize>,
     pub loading: bool,
     pub error: Option<String>,
+    /// Gone at the next key press.
+    pub notice: Option<String>,
     pub last_fetched_at: Option<u64>,
     pub fetch_started_at: Option<std::time::Instant>,
     /// Promoted to `last_fetched_at` only when every leg succeeds.
@@ -268,27 +273,25 @@ pub(super) fn mr_position(data: &AppData, project: &str, iid: &str) -> Option<us
 }
 
 impl App {
+    /// `lua` is the state `config.lua` ran in, and `hide_comment` the
+    /// function it returned, if any.
     pub fn new(
         config: Config,
+        lua: mlua::Lua,
+        hide_comment: Option<mlua::Function>,
         client: GitLabClient,
         async_tx: mpsc::UnboundedSender<AsyncMsg>,
         db: Db,
-    ) -> Self {
-        // A `hide_comment` that will not compile is reported on the status
-        // line and the built-in rule stands.
-        let mut filter_error = None;
-        let comment_filter = match config.hide_comment.as_deref().map(CommentFilter::new) {
-            Some(Ok(f)) => f,
-            Some(Err(e)) => {
-                filter_error = Some(format!("config: {e:#}"));
-                CommentFilter::default()
-            }
-            None => CommentFilter::default(),
-        };
-        Self {
+    ) -> Result<Self> {
+        let comment_filter = hide_comment.map_or_else(CommentFilter::default, |f| {
+            CommentFilter::new(lua.clone(), f)
+        });
+        let scripts = crate::script::Scripts::new(lua, async_tx.clone())?;
+        Ok(Self {
             ctx: AppCtx {
                 config,
                 comment_filter,
+                scripts,
                 client,
                 async_tx,
                 db,
@@ -313,7 +316,8 @@ impl App {
                 focused: None,
                 active_team: None,
                 loading: false,
-                error: filter_error,
+                error: None,
+                notice: None,
                 last_fetched_at: None,
                 fetch_started_at: None,
                 fetch_pending_at: None,
@@ -327,7 +331,7 @@ impl App {
                 dirty: Dirty::default(),
                 pending_cmds: Vec::new(),
             },
-        }
+        })
     }
 
     pub fn load_from_db(&mut self) {
@@ -500,6 +504,7 @@ impl App {
         self.ui.dirty = Dirty::default();
         self.ui.pending_cmds.clear();
         self.ui.needs_redraw = true;
+        self.ui.notice = None;
         let quit = self.handle_key(key);
         self.reconcile();
         self.execute_pending_cmds();

@@ -6,4 +6,5 @@ pub mod app;
 pub mod cmd;
 pub mod keybindings;
 pub mod run;
+pub mod script;
 pub mod ui;

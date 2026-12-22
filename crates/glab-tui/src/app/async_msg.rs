@@ -135,6 +135,7 @@ impl App {
                 }
                 Err(e) => self.show_error(format!("Related: {e:#}")),
             },
+            AsyncMsg::Notice(msg) => self.ui.notice = Some(msg),
             AsyncMsg::ActionDone(result) => {
                 self.ui.loading = false;
                 match result {

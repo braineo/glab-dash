@@ -28,6 +28,7 @@ pub enum KeyAction {
     Refresh,
     FullRefresh,
     OpenBrowser,
+    OpenWith,
     SetStatus,
     ToggleState,
     EditLabels,
