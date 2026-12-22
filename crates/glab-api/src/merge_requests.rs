@@ -11,10 +11,10 @@ use glab_core::domain::{ItemRef, MergeRequest};
 use urlencoding::encode;
 
 use crate::client::{
-    GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids,
-    select_updated_at, state_value,
+    GitLabClient, PAGE_SIZE, document, get_mutation_payload, group_iids, select_updated_at,
+    state_value,
 };
-use crate::wire::{ProjectMrsQuery, UpdatedAtQuery};
+use crate::wire::ProjectMrsQuery;
 
 const MR_FIELDS: &str = r"
     fragment MrFields on MergeRequest {
@@ -77,10 +77,10 @@ impl UserMrRole {
 /// One merge request walk: the query and how to ask it for one key's page.
 /// Oldest change first, so the `updated_at` of the last merge request a walk
 /// stored is a point it can resume from.
-struct MrWalk {
+pub(crate) struct MrWalk {
     op: &'static str,
-    updated_at_query: String,
-    variables: fn(&str, Option<MrState>, Option<&str>, Option<&str>) -> Value,
+    pub(crate) updated_at_query: String,
+    pub(crate) variables: fn(&str, Option<MrState>, Option<&str>, Option<&str>) -> Value,
 }
 
 const PROJECT_DOC: &str = r"
@@ -102,7 +102,7 @@ const PROJECT_DOC: &str = r"
     ";
 
 /// `$iids` is left null by `variables`, which asks for every merge request.
-fn project_walk() -> MrWalk {
+pub(crate) fn project_walk() -> MrWalk {
     MrWalk {
         op: "listProjectMrs",
         updated_at_query: select_updated_at(PROJECT_DOC, "...MrFields"),
@@ -118,7 +118,7 @@ fn project_walk() -> MrWalk {
     }
 }
 
-fn user_walk(role: UserMrRole) -> MrWalk {
+pub(crate) fn user_walk(role: UserMrRole) -> MrWalk {
     let doc = format!(
         r"
         query listUserMrs($username: String!, $state: MergeRequestState, $after: String, $updatedAfter: Time, $first: Int) {{
@@ -148,35 +148,6 @@ fn user_walk(role: UserMrRole) -> MrWalk {
 }
 
 impl GitLabClient {
-    /// One page of a project's merge requests.
-    pub async fn project_mrs_updated_at_page(
-        &self,
-        project: &str,
-        state: Option<MrState>,
-        updated_after: Option<&str>,
-        after: Option<&str>,
-    ) -> Result<UpdatedAtPage> {
-        let walk = project_walk();
-        let variables = (walk.variables)(project, state, updated_after, after);
-        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
-            .await
-    }
-
-    /// One page of one member's merge requests in one role.
-    pub async fn user_mrs_updated_at_page(
-        &self,
-        member: &str,
-        role: UserMrRole,
-        state: Option<MrState>,
-        updated_after: Option<&str>,
-        after: Option<&str>,
-    ) -> Result<UpdatedAtPage> {
-        let walk = user_walk(role);
-        let variables = (walk.variables)(member, state, updated_after, after);
-        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
-            .await
-    }
-
     /// Those of `items` GitLab still has: one deleted, moved, or hidden from
     /// the token is left out.
     pub async fn find_mrs(&self, items: &[ItemRef]) -> Result<Vec<MergeRequest>> {

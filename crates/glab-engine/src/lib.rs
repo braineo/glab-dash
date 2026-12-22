@@ -60,6 +60,9 @@ struct Inner {
     walks: Mutex<Vec<WalkSync>>,
     refreshing: tokio::sync::Mutex<()>,
     rechecking: tokio::sync::Mutex<()>,
+    meta_read_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Held by each batch of items being read in full.
+    reads: tokio::sync::Semaphore,
 }
 
 impl Engine {
@@ -105,6 +108,8 @@ impl Engine {
             walks: Mutex::new(walks),
             refreshing: tokio::sync::Mutex::new(()),
             rechecking: tokio::sync::Mutex::new(()),
+            meta_read_at: std::sync::Mutex::default(),
+            reads: tokio::sync::Semaphore::new(sync::READS_AT_ONCE),
         })))
     }
 

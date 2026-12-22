@@ -10,10 +10,10 @@ use strum::IntoStaticStr;
 use glab_core::domain::{Issue, ItemRef};
 
 use crate::client::{
-    GitLabClient, PAGE_SIZE, UpdatedAtPage, document, get_mutation_payload, group_iids,
-    select_updated_at, state_value,
+    GitLabClient, PAGE_SIZE, document, get_mutation_payload, group_iids, select_updated_at,
+    state_value,
 };
-use crate::wire::{UpdatedAtQuery, WorkItem, WorkItemsQuery};
+use crate::wire::{WorkItem, WorkItemsQuery};
 
 const WORK_ITEM_FIELDS: &str = r"
     fragment WorkItemFields on WorkItem {
@@ -58,10 +58,10 @@ pub enum IssueState {
 /// One issue walk: the query and how to ask it for one key's page.  Oldest
 /// change first, so the `updated_at` of the last issue a walk stored is a
 /// point it can resume from.
-struct IssueWalk {
+pub(crate) struct IssueWalk {
     op: &'static str,
-    updated_at_query: String,
-    variables: fn(&str, Option<IssueState>, Option<&str>, Option<&str>) -> Value,
+    pub(crate) updated_at_query: String,
+    pub(crate) variables: fn(&str, Option<IssueState>, Option<&str>, Option<&str>) -> Value,
 }
 
 const NAMESPACE_DOC: &str = r"
@@ -85,7 +85,7 @@ const NAMESPACE_DOC: &str = r"
     ";
 
 /// `$iids` is left null by `variables`, which asks for every issue.
-fn namespace_walk() -> IssueWalk {
+pub(crate) fn namespace_walk() -> IssueWalk {
     IssueWalk {
         op: "listWorkItems",
         updated_at_query: select_updated_at(NAMESPACE_DOC, "...WorkItemFields"),
@@ -101,7 +101,7 @@ fn namespace_walk() -> IssueWalk {
     }
 }
 
-fn assigned_walk() -> IssueWalk {
+pub(crate) fn assigned_walk() -> IssueWalk {
     let doc = r"
         query listAssignedIssues($assigneeUsernames: [String!], $state: IssuableState, $types: [IssueType!], $after: String, $updatedAfter: Time, $first: Int) {
             issues(
@@ -135,52 +135,6 @@ fn assigned_walk() -> IssueWalk {
 }
 
 impl GitLabClient {
-    /// One page of a namespace's issues, its descendant projects' included.
-    /// `updated_after` is an ISO 8601 timestamp.
-    pub async fn namespace_issues_updated_at_page(
-        &self,
-        namespace: &str,
-        state: Option<IssueState>,
-        updated_after: Option<&str>,
-        after: Option<&str>,
-    ) -> Result<UpdatedAtPage> {
-        let walk = namespace_walk();
-        let variables = (walk.variables)(namespace, state, updated_after, after);
-        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
-            .await
-    }
-
-    /// One page of a member's issues.  Instance-wide, so the caller decides
-    /// which projects' results to keep.
-    pub async fn assigned_issues_updated_at_page(
-        &self,
-        member: &str,
-        state: Option<IssueState>,
-        updated_after: Option<&str>,
-        after: Option<&str>,
-    ) -> Result<UpdatedAtPage> {
-        let walk = assigned_walk();
-        let variables = (walk.variables)(member, state, updated_after, after);
-        self.page::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, variables)
-            .await
-    }
-
-    /// When each of a project's `iids`, 100 at most, last changed.  One
-    /// GitLab no longer has is left out.
-    pub async fn issues_updated_at(
-        &self,
-        project: &str,
-        iids: &[String],
-    ) -> Result<Vec<(ItemRef, chrono::DateTime<chrono::Utc>)>> {
-        let walk = namespace_walk();
-        self.paginate::<_, UpdatedAtQuery>(walk.op, &walk.updated_at_query, |after| {
-            let mut variables = (walk.variables)(project, None, None, after);
-            variables["iids"] = serde_json::json!(iids);
-            variables
-        })
-        .await
-    }
-
     /// Those of `items` GitLab still has: one deleted, moved, or hidden from
     /// the token is left out.
     pub async fn find_issues(&self, items: &[ItemRef]) -> Result<Vec<Issue>> {

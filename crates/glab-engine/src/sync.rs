@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::{join_all, try_join_all};
-use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 
 use glab_api::client::UpdatedAtPage;
-use glab_api::{GitLabClient, IssueState, MrState, UserMrRole};
+use glab_api::{PageAsk, UserMrRole, Walk};
 use glab_config::Config;
 use glab_core::domain::{Item, ItemKind, ItemRef};
 
@@ -23,61 +22,17 @@ pub(crate) const WALKS: &str = "walks";
 /// How far back the merge request walks reach.
 const MR_HISTORY: TimeDelta = TimeDelta::days(365);
 
-/// A walk is one request at a time, so this is the refresh's request
-/// concurrency.  At 4, a refresh with nothing new spent 5 s on some 80 walks.
-const WALKS_AT_ONCE: usize = 16;
+/// Batches of up to `IIDS_AT_ONCE` items read in full at once.  The listing
+/// requests are light and not limited: a refresh with nothing new is one of
+/// them per walk.
+pub(crate) const READS_AT_ONCE: usize = 4;
+
+/// Labels, statuses and iterations change by the week, and reading them is
+/// the slowest part of a refresh.
+const META_EVERY: Duration = Duration::from_secs(600);
 
 /// GitLab refuses an `iids` argument of more than 100.
 const IIDS_AT_ONCE: usize = 100;
-
-/// One listing GitLab offers of the items a team cares about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Walk {
-    Namespace(String),
-    Member(String),
-    MrProject(String),
-    MrMember(String, UserMrRole),
-}
-
-impl Walk {
-    fn kind(&self) -> ItemKind {
-        match self {
-            Walk::Namespace(_) | Walk::Member(_) => ItemKind::Issue,
-            Walk::MrProject(_) | Walk::MrMember(..) => ItemKind::MergeRequest,
-        }
-    }
-
-    /// Oldest change first.
-    async fn list_page(
-        &self,
-        client: &GitLabClient,
-        open_only: bool,
-        updated_after: Option<&str>,
-        after: Option<&str>,
-    ) -> Result<UpdatedAtPage> {
-        let issues = open_only.then_some(IssueState::Opened);
-        let mrs = open_only.then_some(MrState::Opened);
-        let ua = updated_after;
-        match self {
-            Walk::Namespace(ns) => {
-                client
-                    .namespace_issues_updated_at_page(ns, issues, ua, after)
-                    .await
-            }
-            Walk::Member(m) => {
-                client
-                    .assigned_issues_updated_at_page(m, issues, ua, after)
-                    .await
-            }
-            Walk::MrProject(p) => client.project_mrs_updated_at_page(p, mrs, ua, after).await,
-            Walk::MrMember(m, role) => {
-                client
-                    .user_mrs_updated_at_page(m, *role, mrs, ua, after)
-                    .await
-            }
-        }
-    }
-}
 
 /// Everything `walk` lists that changed up to `updated_at` is stored.
 #[derive(Clone, Serialize, Deserialize)]
@@ -193,67 +148,78 @@ impl Engine {
     }
 
     async fn sync_all(&self) -> Result<()> {
-        let walks = 0..self.walks().len();
-        let synced = stream::iter(walks)
-            .map(|walk| self.sync_walk(walk))
-            .buffer_unordered(WALKS_AT_ONCE)
-            .collect::<Vec<_>>();
-        let (synced, meta, unlisted) = tokio::join!(synced, self.sync_meta(), self.sync_unlisted());
-        // Each walk keeps what it got, so one failing does not stop the rest.
-        synced.into_iter().collect::<Result<()>>()?;
+        let issues = self.sync_changed(ItemKind::Issue);
+        let mrs = self.sync_changed(ItemKind::MergeRequest);
+        let (walks, issues, mrs, meta) =
+            tokio::join!(self.sync_walks(), issues, mrs, self.sync_meta());
+        walks?;
+        issues?;
+        mrs?;
         meta?;
-        unlisted?;
         self.sync_iteration_added().await;
         Ok(())
     }
 
-    async fn sync_walk(&self, index: usize) -> Result<()> {
-        let WalkSync {
-            walk, updated_at, ..
-        } = self.walks()[index].clone();
-        // A second back: items sharing the last stored timestamp may not all
-        // have made it onto that page.
-        let since = updated_at
-            .map(|at| at - TimeDelta::seconds(1))
-            .or_else(|| (walk.kind() == ItemKind::MergeRequest).then(|| Utc::now() - MR_HISTORY));
-        let updated_after = since.map(|at| at.to_rfc3339());
+    /// Where the walks of `kind` that have reached the present all are: the
+    /// latest change any of them stored.  `None` while none has stored one.
+    fn find_present(&self, kind: ItemKind) -> Option<DateTime<Utc>> {
+        let walks = self.walks();
+        let caught_up = walks
+            .iter()
+            .filter(|w| w.caught_up && w.walk.kind() == kind);
+        caught_up.filter_map(|w| w.updated_at).max()
+    }
+
+    /// Moves the walks of `kind` that have reached the present on together.
+    /// GitLab lists everything that changed after them in one listing, where
+    /// each walk would ask for its own: some eighty requests a refresh.  What
+    /// a walk would list is kept, and so is anything already stored, which a
+    /// walk goes quiet about the moment it leaves, an issue unassigned from a
+    /// member for one.
+    ///
+    /// ponytail: after days asleep this pages through everything the instance
+    /// changed meanwhile; let the walks page themselves past some age if that
+    /// bites.
+    async fn sync_changed(&self, kind: ItemKind) -> Result<()> {
+        let Some(present) = self.find_present(kind) else {
+            return Ok(());
+        };
+        // A second back, as `sync_walks` explains.
+        let since = (present - TimeDelta::seconds(1)).to_rfc3339();
+        let config = &self.0.config;
+        let (projects, members) = (config.all_tracking_projects(), config.all_members());
         let mut cursor: Option<String> = None;
         loop {
-            let (listed, next) = walk
-                .list_page(
-                    &self.0.client,
-                    false,
-                    updated_after.as_deref(),
-                    cursor.as_deref(),
-                )
-                .await?;
-            let reached = listed.last().map(|(_, at)| *at);
-            // A member's listing is instance-wide, and the project walks
-            // already have what lies in a tracking project.
-            let instance_wide = matches!(walk, Walk::Member(_) | Walk::MrMember(..));
-            let stale: Vec<ItemRef> = {
+            let client = &self.0.client;
+            let (changed, next) = client.list_changed(kind, &since, cursor.as_deref()).await?;
+            let reached = changed.last().map(|c| c.updated_at);
+            let behind: Vec<ItemRef> = {
                 let store = self.read();
-                listed
-                    .into_iter()
-                    .filter(|(item, _)| {
-                        !instance_wide || !self.0.config.is_tracking_project(&item.project)
-                    })
-                    .filter(|(item, at)| store.is_behind(item, *at))
-                    .map(|(item, _)| item)
-                    .collect()
+                let followed = changed.into_iter().filter(|c| {
+                    let project = &c.item.project;
+                    let tracked = |p: &String| {
+                        project
+                            .strip_prefix(p.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    };
+                    projects.iter().any(tracked)
+                        || c.people.iter().any(|person| members.contains(person))
+                        || store.find(&c.item).is_some()
+                });
+                let behind = followed.filter(|c| store.is_behind(&c.item, c.updated_at));
+                behind.map(|c| c.item).collect()
             };
-            self.read_items(&stale).await?;
-
-            // After the items: a quit in between reads the page again rather
-            // than skipping it.
-            let caught_up = {
+            self.read_items(&behind).await?;
+            if let Some(reached) = reached {
                 let mut walks = self.walks();
-                walks[index].updated_at = reached.or(walks[index].updated_at);
-                walks[index].caught_up = next.is_none();
+                let caught_up = walks
+                    .iter_mut()
+                    .filter(|w| w.caught_up && w.walk.kind() == kind);
+                for walk in caught_up {
+                    walk.updated_at = walk.updated_at.max(Some(reached));
+                }
                 crate::log_failure(WALKS, self.db().set_kv(WALKS, &*walks));
-                walks.iter().filter(|w| w.caught_up).count()
-            };
-            self.set_sync_status(|s| s.walks.0 = caught_up);
+            }
             match next {
                 Some(next) => cursor = Some(next),
                 None => return Ok(()),
@@ -261,17 +227,115 @@ impl Engine {
         }
     }
 
+    /// Pages each walk that has yet to reach the present on from where it
+    /// got to, one page of each a round; `sync_changed` moves the others.
+    /// A walk keeps what it got, so one failing does not stop the rest.
+    async fn sync_walks(&self) -> Result<()> {
+        let ask = |sync: &WalkSync| {
+            // A second back: items sharing the last stored timestamp may not
+            // all have made it onto that page.
+            let since = (sync.updated_at.map(|at| at - TimeDelta::seconds(1))).or_else(|| {
+                let is_mr = sync.walk.kind() == ItemKind::MergeRequest;
+                is_mr.then(|| Utc::now() - MR_HISTORY)
+            });
+            PageAsk {
+                walk: sync.walk.clone(),
+                open_only: false,
+                updated_after: since.map(|at| at.to_rfc3339()),
+                after: None,
+            }
+        };
+        let no_present = |kind| self.find_present(kind).is_none();
+        let (no_issues, no_mrs) = (
+            no_present(ItemKind::Issue),
+            no_present(ItemKind::MergeRequest),
+        );
+        let pages_itself = |sync: &WalkSync| match sync.walk.kind() {
+            _ if !sync.caught_up => true,
+            ItemKind::Issue => no_issues,
+            ItemKind::MergeRequest => no_mrs,
+        };
+        let (mut indexes, mut asks): (Vec<usize>, Vec<PageAsk>) = {
+            let walks = self.walks();
+            let own = walks
+                .iter()
+                .enumerate()
+                .filter(|(_, sync)| pages_itself(sync));
+            own.map(|(index, sync)| (index, ask(sync))).unzip()
+        };
+        let mut result = Ok(());
+        while !asks.is_empty() {
+            let pages = self.0.client.list_pages(&asks).await;
+            let mut storing = Vec::new();
+            for ((index, ask), page) in indexes.iter().zip(&asks).zip(pages) {
+                storing.push(self.store_page(*index, &ask.walk, page));
+            }
+            let stored = join_all(storing).await;
+            let asked = indexes.into_iter().zip(asks).zip(stored);
+            (indexes, asks) = (Vec::new(), Vec::new());
+            for ((index, ask), next) in asked {
+                match next {
+                    Ok(None) => {}
+                    Ok(after) => {
+                        indexes.push(index);
+                        asks.push(PageAsk { after, ..ask });
+                    }
+                    Err(e) => result = Err(e),
+                }
+            }
+        }
+        result
+    }
+
+    /// Reads what `page` lists that the store is behind on, then moves the
+    /// walk's watermark.  Returns the cursor of the page after.
+    async fn store_page(
+        &self,
+        index: usize,
+        walk: &Walk,
+        page: Result<UpdatedAtPage>,
+    ) -> Result<Option<String>> {
+        let (listed, next) = page?;
+        let reached = listed.last().map(|(_, at)| *at);
+        // A member's listing is instance-wide, and the project walks
+        // already have what lies in a tracking project.
+        let instance_wide = matches!(walk, Walk::Member(_) | Walk::MrMember(..));
+        let stale: Vec<ItemRef> = {
+            let store = self.read();
+            listed
+                .into_iter()
+                .filter(|(item, _)| {
+                    !instance_wide || !self.0.config.is_tracking_project(&item.project)
+                })
+                .filter(|(item, at)| store.is_behind(item, *at))
+                .map(|(item, _)| item)
+                .collect()
+        };
+        self.read_items(&stale).await?;
+
+        // After the items: a quit in between reads the page again rather
+        // than skipping it.
+        let caught_up = {
+            let mut walks = self.walks();
+            walks[index].updated_at = reached.or(walks[index].updated_at);
+            walks[index].caught_up = next.is_none();
+            crate::log_failure(WALKS, self.db().set_kv(WALKS, &*walks));
+            walks.iter().filter(|w| w.caught_up).count()
+        };
+        self.set_sync_status(|s| s.walks.0 = caught_up);
+        Ok(next)
+    }
+
     /// Reads `items` in full and stores them.  Returns those GitLab still
     /// has.
     pub(crate) async fn read_items(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
-        let mut found = HashSet::new();
-        for batch in items.chunks(IIDS_AT_ONCE) {
-            found.extend(self.read_batch(batch).await?);
-        }
-        Ok(found)
+        let batches = items.chunks(IIDS_AT_ONCE);
+        let found = try_join_all(batches.map(|batch| self.read_batch(batch))).await?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     async fn read_batch(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
+        let _reading = self.0.reads.acquire().await?;
         let of = |kind| -> Vec<ItemRef> {
             let of_kind = items.iter().filter(|item| item.kind == kind);
             of_kind.cloned().collect()
@@ -305,40 +369,11 @@ impl Engine {
         refs
     }
 
-    /// Open issues outside every tracking project: only a member's assignment
-    /// lists them, and that walk goes quiet about one the moment it is
-    /// unassigned.
-    async fn sync_unlisted(&self) -> Result<()> {
-        let mut iids = HashMap::<String, Vec<String>>::new();
-        for issue in self.read().issues().iter().filter(|i| i.is_open()) {
-            let project = issue.project_path();
-            if !self.0.config.is_tracking_project(project) {
-                let iids = iids.entry(project.to_string()).or_default();
-                iids.push(issue.iid.clone());
-            }
-        }
-        let mut batches = Vec::new();
-        for (project, iids) in iids {
-            for iids in iids.chunks(IIDS_AT_ONCE) {
-                let (client, project, iids) =
-                    (self.0.client.clone(), project.clone(), iids.to_vec());
-                batches.push(async move { client.issues_updated_at(&project, &iids).await });
-            }
-        }
-        let listed: Vec<_> = stream::iter(batches)
-            .buffer_unordered(WALKS_AT_ONCE)
-            .try_collect()
-            .await?;
-        let behind: Vec<ItemRef> = {
-            let store = self.read();
-            let listed = listed.into_iter().flatten();
-            let behind = listed.filter(|(item, updated_at)| store.is_behind(item, *updated_at));
-            behind.map(|(item, _)| item).collect()
-        };
-        self.read_items(&behind).await.map(drop)
-    }
-
     async fn sync_meta(&self) -> Result<()> {
+        let read_at = *self.0.meta_read_at.lock().unwrap();
+        if read_at.is_some_and(|at| at.elapsed() < META_EVERY) {
+            return Ok(());
+        }
         let client = &self.0.client;
         let projects = self.0.config.all_tracking_projects();
         let groups = list_groups(&self.0.config);
@@ -373,7 +408,9 @@ impl Engine {
                 }
             }
         });
-        iterations.map(drop)
+        iterations?;
+        *self.0.meta_read_at.lock().unwrap() = Some(Instant::now());
+        Ok(())
     }
 
     /// When each issue of a current iteration joined it, for those not yet
@@ -428,24 +465,26 @@ impl Engine {
     }
 
     async fn recheck(&self) -> Result<()> {
-        let client = &self.0.client;
-        let walks: Vec<Walk> = self.walks().iter().map(|w| w.walk.clone()).collect();
-        let listed = try_join_all(walks.iter().map(|walk| async move {
-            let mut all = Vec::new();
-            let mut cursor: Option<String> = None;
-            loop {
-                let (listed, next) = walk
-                    .list_page(client, true, None, cursor.as_deref())
-                    .await?;
-                all.extend(listed);
-                match next {
-                    Some(next) => cursor = Some(next),
-                    None => return anyhow::Ok(all),
+        let ask = |sync: &WalkSync| PageAsk {
+            walk: sync.walk.clone(),
+            open_only: true,
+            updated_after: None,
+            after: None,
+        };
+        let mut asks: Vec<PageAsk> = self.walks().iter().map(ask).collect();
+        let mut listed = HashMap::<ItemRef, DateTime<Utc>>::new();
+        while !asks.is_empty() {
+            let pages = self.0.client.list_pages(&asks).await;
+            let mut more = Vec::new();
+            for (ask, page) in asks.into_iter().zip(pages) {
+                let (page, after) = page?;
+                listed.extend(page);
+                if after.is_some() {
+                    more.push(PageAsk { after, ..ask });
                 }
             }
-        }))
-        .await?;
-        let listed: HashMap<ItemRef, DateTime<Utc>> = listed.into_iter().flatten().collect();
+            asks = more;
+        }
 
         let (unlisted, asked) = {
             let store = self.read();

@@ -64,12 +64,7 @@ impl GitLabClient {
         let started = std::time::Instant::now();
         tracing::debug!(op, vars = %variables, "graphql →");
 
-        let result = Self::send::<Value>(
-            self.http
-                .post(format!("{}/api/graphql", self.base_url))
-                .json(&body),
-        )
-        .await;
+        let result = Self::send::<Value>(self.graphql_post().json(&body)).await;
 
         let elapsed_ms = started.elapsed().as_millis();
         let json = match result {
@@ -81,12 +76,11 @@ impl GitLabClient {
         };
         tracing::debug!(op, elapsed_ms, "graphql ✓");
 
-        if let Some(errors) = json.get("errors").and_then(Value::as_array)
-            && !errors.is_empty()
-        {
-            return Err(ResponseErrors(join_messages(errors, Some("message"))).into());
-        }
-        Ok(json)
+        check_errors(json)
+    }
+
+    pub(crate) fn graphql_post(&self) -> reqwest::RequestBuilder {
+        self.http.post(format!("{}/api/graphql", self.base_url))
     }
 
     /// `variables` is called once per page with the cursor to resume from,
@@ -127,14 +121,7 @@ impl GitLabClient {
     where
         D: DeserializeOwned + Paged<T>,
     {
-        let json = self.graphql(op, query, variables).await?;
-        let resp: Response<D> = serde_json::from_value(json)
-            .with_context(|| format!("failed to deserialize {op} response"))?;
-        let Some(Page { nodes, page_info }) = resp.data.page() else {
-            return Ok((Vec::new(), None));
-        };
-        let next = page_info.end_cursor.filter(|_| page_info.has_next_page);
-        Ok((nodes, next))
+        read_page::<T, D>(self.graphql(op, query, variables).await?)
     }
 
     /// One paginated walk per key, all at once; `variables` gets the key and
@@ -244,6 +231,31 @@ const USER_FIELDS: &str = r"
 
 pub(crate) const PAGE_SIZE: u32 = 100;
 
+/// A top-level `errors` array fails the answer: GitLab reports a malformed or
+/// unauthorized query there with a 200 status.
+fn check_errors(json: Value) -> Result<Value> {
+    if let Some(errors) = json.get("errors").and_then(Value::as_array)
+        && !errors.is_empty()
+    {
+        return Err(ResponseErrors(join_messages(errors, Some("message"))).into());
+    }
+    Ok(json)
+}
+
+/// An answer whose path to the connection is absent is an empty last page.
+pub(crate) fn read_page<T, D>(json: Value) -> Result<(Vec<T>, Option<String>)>
+where
+    D: DeserializeOwned + Paged<T>,
+{
+    let resp: Response<D> =
+        serde_json::from_value(check_errors(json)?).context("failed to deserialize a page")?;
+    let Some(Page { nodes, page_info }) = resp.data.page() else {
+        return Ok((Vec::new(), None));
+    };
+    let next = page_info.end_cursor.filter(|_| page_info.has_next_page);
+    Ok((nodes, next))
+}
+
 /// Each item's reference and `updatedAt`, then the cursor of the next page.
 pub type UpdatedAtPage = (Vec<(ItemRef, DateTime<Utc>)>, Option<String>);
 
@@ -293,7 +305,7 @@ impl std::fmt::Display for NotFound {
 impl std::error::Error for NotFound {}
 
 /// Reads only — an `attempt` that writes can write twice.
-async fn with_retry<T, Fut: Future<Output = Result<T>>>(
+pub(crate) async fn with_retry<T, Fut: Future<Output = Result<T>>>(
     op: &str,
     attempt: impl Fn() -> Fut,
 ) -> Result<T> {

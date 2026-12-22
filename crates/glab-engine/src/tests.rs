@@ -31,8 +31,10 @@ struct Gitlab {
     asked: Vec<(&'static str, Value)>,
 }
 
-const QUERIES: [&str; 7] = [
+const QUERIES: [&str; 9] = [
     "mergeRequestUpdate",
+    "listChangedIssues",
+    "listChangedMrs",
     "listWorkItems",
     "listAssignedIssues",
     "listProjectMrs",
@@ -81,6 +83,20 @@ fn select(nodes: &[Value], vars: &Value, path: &str) -> Vec<Value> {
         .collect()
 }
 
+/// What changed after `vars[updatedAfter]`, anywhere, with nobody on it.
+fn select_changed(nodes: &[Value], vars: &Value) -> Vec<Value> {
+    let after: DateTime<Utc> = vars["updatedAfter"].as_str().unwrap().parse().unwrap();
+    let mut changed: Vec<&Value> = nodes.iter().filter(|n| updated_at(n) > after).collect();
+    changed.sort_by_key(|n| updated_at(n));
+    let node = |n: &Value| {
+        json!({
+            "reference": n["reference"], "updatedAt": n["updatedAt"], "author": null,
+            "assignees": { "nodes": [] }, "reviewers": { "nodes": [] },
+        })
+    };
+    changed.into_iter().map(node).collect()
+}
+
 impl Respond for Fake {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let mut gitlab = self.0.lock().unwrap();
@@ -88,6 +104,18 @@ impl Respond for Fake {
             return ResponseTemplate::new(200).set_body_json(json!([]));
         }
         let body: Value = request.body_json().unwrap();
+        // Several queries in one request are answered in the order asked.
+        let answer = match body.as_array() {
+            Some(queries) => queries.iter().map(|query| gitlab.answer(query)).collect(),
+            None => gitlab.answer(&body),
+        };
+        ResponseTemplate::new(200).set_body_json(answer)
+    }
+}
+
+impl Gitlab {
+    fn answer(&mut self, body: &Value) -> Value {
+        let gitlab = self;
         let (query, vars) = (body["query"].as_str().unwrap(), &body["variables"]);
         let name = QUERIES
             .into_iter()
@@ -95,8 +123,7 @@ impl Respond for Fake {
             .unwrap();
         gitlab.asked.push((name, vars.clone()));
         if gitlab.broken == Some(name) {
-            let errors = json!({ "data": null, "errors": [{ "message": "broken" }] });
-            return ResponseTemplate::new(200).set_body_json(errors);
+            return json!({ "data": null, "errors": [{ "message": "broken" }] });
         }
         let data = match name {
             "listWorkItems" => {
@@ -113,6 +140,10 @@ impl Respond for Fake {
                 mr["updatedAt"] = json!(LATER);
                 json!({ "mergeRequestUpdate": { "errors": [], "mergeRequest": mr } })
             }
+            "listChangedIssues" => json!({ "issues": page(&select_changed(&gitlab.issues, vars)) }),
+            "listChangedMrs" => {
+                json!({ "mergeRequests": page(&select_changed(&gitlab.mrs, vars)) })
+            }
             "listAssignedIssues" => json!({ "issues": page(&[]) }),
             "listUserMrs" => json!({ "user": { "authoredMergeRequests": page(&[]) } }),
             "listIterations" => {
@@ -122,7 +153,7 @@ impl Respond for Fake {
             }
             _ => json!({ "namespace": null }),
         };
-        ResponseTemplate::new(200).set_body_json(json!({ "data": data }))
+        json!({ "data": data })
     }
 }
 
@@ -277,13 +308,14 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
         lab.state_of(&ItemRef::merge_request("g/p", "5")).as_deref(),
         Some("opened")
     );
-    // The issue walk asks only for what changed after the issue it stored,
-    // a second back, and reads nothing in full.
+    // The issues, at the present since the first refresh, are asked only for
+    // what changed after the one stored, a second back; nothing is read in
+    // full.
     let gitlab = lab.gitlab();
     let issues: Vec<&Value> = gitlab
         .asked
         .iter()
-        .filter(|(name, _)| *name == "listWorkItems")
+        .filter(|(name, _)| name.ends_with("Issues") || *name == "listWorkItems")
         .map(|(_, vars)| vars)
         .collect();
     assert_eq!(issues.len(), 1);
@@ -291,41 +323,60 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
 }
 
 #[test]
-fn an_open_issue_no_walk_lists_is_read_again() {
+fn once_the_walks_are_at_the_present_one_listing_moves_them_and_what_they_do_not_list() {
     let lab = Lab::new(None);
-    let item = ItemRef::issue("x/y", "3");
+    lab.gitlab().issues.push(work_item("g/p#1", "OPEN", NOON));
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
+    // Outside the tracking project and assigned to nobody: no walk lists it.
+    let outside = ItemRef::issue("x/y", "3");
     lab.engine.upsert(vec![Issue {
         iid: "3".into(),
         reference: "x/y#3".into(),
         state: "opened".into(),
         ..Default::default()
     }]);
-    lab.gitlab().issues.push(work_item("x/y#3", "CLOSED", NOON));
+    {
+        let mut gitlab = lab.gitlab();
+        gitlab.issues.push(work_item("x/y#3", "CLOSED", LATER));
+        gitlab.issues.push(work_item("x/y#4", "OPEN", LATER));
+        gitlab.issues.push(work_item("g/p#2", "OPEN", LATER));
+        gitlab.asked.clear();
+    }
 
     lab.rt.block_on(lab.engine.refresh()).unwrap();
 
-    assert_eq!(lab.state_of(&item).as_deref(), Some("closed"));
+    assert_eq!(lab.state_of(&outside).as_deref(), Some("closed"));
+    assert_eq!(
+        lab.state_of(&ItemRef::issue("g/p", "2")).as_deref(),
+        Some("opened")
+    );
+    assert_eq!(lab.state_of(&ItemRef::issue("x/y", "4")), None, "nobody's");
+    let gitlab = lab.gitlab();
+    let listed = |name| {
+        gitlab
+            .asked
+            .iter()
+            .filter(move |(asked, vars)| *asked == name && vars["iids"].is_null())
+    };
+    assert_eq!(listed("listChangedIssues").count(), 1);
+    assert_eq!(
+        listed("listWorkItems").count(),
+        0,
+        "the walk did not page itself"
+    );
 }
 
 #[test]
 fn more_items_than_one_request_may_name_are_all_read() {
     let lab = Lab::new(None);
-    let issues = (1..=101).map(|iid| Issue {
-        iid: iid.to_string(),
-        reference: format!("x/y#{iid}"),
-        state: "opened".into(),
-        ..Default::default()
-    });
-    lab.engine.upsert(issues.collect());
     for iid in 1..=101 {
-        let closed = work_item(&format!("x/y#{iid}"), "CLOSED", NOON);
+        let closed = work_item(&format!("g/p#{iid}"), "CLOSED", NOON);
         lab.gitlab().issues.push(closed);
     }
 
     lab.rt.block_on(lab.engine.refresh()).unwrap();
 
-    let store = lab.engine.read();
-    assert!(store.issues().iter().all(|issue| issue.state == "closed"));
+    assert_eq!(lab.engine.read().issues().len(), 101);
 }
 
 #[test]

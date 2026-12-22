@@ -198,6 +198,47 @@ struct UpdatedAt {
     updated_at: DateTime<FixedOffset>,
 }
 
+/// The root `issues` or `mergeRequests`, with the people on each node.
+#[derive(Deserialize)]
+pub(crate) struct ChangedQuery {
+    #[serde(alias = "mergeRequests")]
+    issues: Page<ChangedNode>,
+}
+
+#[derive(Deserialize)]
+struct ChangedNode {
+    reference: String,
+    #[serde(rename = "updatedAt")]
+    updated_at: DateTime<FixedOffset>,
+    author: Option<Username>,
+    assignees: Nodes<Username>,
+    /// Selected for a merge request only.
+    reviewers: Option<Nodes<Username>>,
+}
+
+#[derive(Deserialize)]
+struct Username {
+    username: String,
+}
+
+impl Paged<crate::walks::Changed> for ChangedQuery {
+    fn page(self) -> Option<Page<crate::walks::Changed>> {
+        let nodes = self.issues.nodes.into_iter().filter_map(|node| {
+            let reviewers = node.reviewers.map_or_else(Vec::new, |r| r.nodes);
+            let people = node.author.into_iter().chain(node.assignees.nodes);
+            Some(crate::walks::Changed {
+                item: ItemRef::from_reference(&node.reference)?,
+                updated_at: node.updated_at.with_timezone(&Utc),
+                people: people.chain(reviewers).map(|p| p.username).collect(),
+            })
+        });
+        Some(Page {
+            nodes: nodes.collect(),
+            page_info: self.issues.page_info,
+        })
+    }
+}
+
 impl Paged<(ItemRef, DateTime<Utc>)> for UpdatedAtQuery {
     fn page(self) -> Option<Page<(ItemRef, DateTime<Utc>)>> {
         let page = self.issues.or(self.namespace.map(|parent| parent.nodes))?;
