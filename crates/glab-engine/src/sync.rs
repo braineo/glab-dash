@@ -22,9 +22,8 @@ pub(crate) const WALKS: &str = "walks";
 /// How far back the merge request walks reach.
 const MR_HISTORY: TimeDelta = TimeDelta::days(365);
 
-/// Batches of up to `IIDS_AT_ONCE` items read in full at once.  The listing
-/// requests are light and not limited: a refresh with nothing new is one of
-/// them per walk.
+/// Pages of a walk read in full at once.  Only a walk catching up on history
+/// is held to it; a recheck and a refresh read all they need at once.
 pub(crate) const READS_AT_ONCE: usize = 4;
 
 /// Labels, statuses and iterations change by the week, and reading them is
@@ -32,15 +31,20 @@ pub(crate) const READS_AT_ONCE: usize = 4;
 const META_EVERY: Duration = Duration::from_secs(600);
 
 /// GitLab refuses an `iids` argument of more than 100.
-const IIDS_AT_ONCE: usize = 100;
+const ISSUES_A_READ: usize = 100;
+
+/// `find_mrs` gets 40 merge requests a page, and a second page waits for the
+/// first.
+const MRS_A_READ: usize = 40;
 
 /// Everything `walk` lists that changed up to `updated_at` is stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct WalkSync {
     walk: Walk,
     updated_at: Option<DateTime<Utc>>,
-    /// Has reached the present in this run.
-    #[serde(skip)]
+    /// Has listed to its end, so everything it lists that changed up to
+    /// `updated_at` is stored even where it listed nothing that late.
+    #[serde(default)]
     caught_up: bool,
 }
 
@@ -56,13 +60,13 @@ pub(crate) fn list_walks(config: &Config, stored: &[WalkSync]) -> Vec<WalkSync> 
         .chain(projects.iter().cloned().map(Walk::MrProject))
         .chain(roles);
     walks
-        .map(|walk| WalkSync {
-            updated_at: stored
-                .iter()
-                .find(|s| s.walk == walk)
-                .and_then(|s| s.updated_at),
-            walk,
-            caught_up: false,
+        .map(|walk| {
+            let stored = stored.iter().find(|s| s.walk == walk);
+            WalkSync {
+                updated_at: stored.and_then(|s| s.updated_at),
+                caught_up: stored.is_some_and(|s| s.caught_up),
+                walk,
+            }
         })
         .collect()
 }
@@ -88,11 +92,14 @@ impl Engine {
         self.offload(|engine| async move { engine.refresh_now().await })
     }
 
-    /// A refresh, and every open item listed again: only that shows an item
-    /// deleted, moved or out of every walk, or a pipeline that moved on.
+    /// A refresh, and every open item read again: only that shows an item
+    /// deleted, or a pipeline that moved on.
     pub fn recheck_open(&self) -> Pending {
         self.offload(|engine| async move {
-            tokio::try_join!(engine.recheck_now(), engine.refresh_now()).map(drop)
+            // One after the other: a recheck's reads take all GitLab gives,
+            // and a refresh beside them takes ten times as long.
+            engine.refresh_now().await?;
+            engine.recheck_now(true).await
         })
     }
 
@@ -107,17 +114,17 @@ impl Engine {
             // The walks start at the oldest change, so with nothing stored
             // the open items come first.
             if first_run {
-                let _ = engine.recheck_now().await;
-            } else {
-                let rechecking = engine.clone();
-                engine
-                    .0
-                    .rt
-                    .spawn(async move { rechecking.recheck_now().await });
+                let _ = engine.recheck_now(true).await;
             }
             drop(engine);
+            let mut rechecked = first_run;
             while let Some(engine) = weak.upgrade().map(Engine) {
                 let _ = engine.refresh_now().await;
+                if !std::mem::replace(&mut rechecked, true) {
+                    // Without the issues: a start is for the pipelines, and
+                    // the issues double the wait to find a deleted one.
+                    let _ = engine.recheck_now(false).await;
+                }
                 drop(engine);
                 tokio::time::sleep(interval).await;
             }
@@ -160,14 +167,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Where the walks of `kind` that have reached the present all are: the
-    /// latest change any of them stored.  `None` while none has stored one.
+    /// Up to where every caught-up walk of `kind` has stored what it lists.
+    /// `None` while none has caught up.
     fn find_present(&self, kind: ItemKind) -> Option<DateTime<Utc>> {
         let walks = self.walks();
         let caught_up = walks
             .iter()
             .filter(|w| w.caught_up && w.walk.kind() == kind);
-        caught_up.filter_map(|w| w.updated_at).max()
+        caught_up.filter_map(|w| w.updated_at).min()
     }
 
     /// Moves the walks of `kind` that have reached the present on together.
@@ -255,6 +262,7 @@ impl Engine {
             ItemKind::Issue => no_issues,
             ItemKind::MergeRequest => no_mrs,
         };
+        let floor = self.walks().iter().filter_map(|w| w.updated_at).max();
         let (mut indexes, mut asks): (Vec<usize>, Vec<PageAsk>) = {
             let walks = self.walks();
             let own = walks
@@ -268,7 +276,7 @@ impl Engine {
             let pages = self.0.client.list_pages(&asks).await;
             let mut storing = Vec::new();
             for ((index, ask), page) in indexes.iter().zip(&asks).zip(pages) {
-                storing.push(self.store_page(*index, &ask.walk, page));
+                storing.push(self.store_page(*index, &ask.walk, page, floor));
             }
             let stored = join_all(storing).await;
             let asked = indexes.into_iter().zip(asks).zip(stored);
@@ -289,11 +297,17 @@ impl Engine {
 
     /// Reads what `page` lists that the store is behind on, then moves the
     /// walk's watermark.  Returns the cursor of the page after.
+    ///
+    /// `floor` is a time GitLab had passed before it listed `page`.  A walk at
+    /// its end has all that changed up to then, however old the last item it
+    /// lists; without one it is not caught up, or `sync_changed` would start
+    /// from that item, years back.
     async fn store_page(
         &self,
         index: usize,
         walk: &Walk,
         page: Result<UpdatedAtPage>,
+        floor: Option<DateTime<Utc>>,
     ) -> Result<Option<String>> {
         let (listed, next) = page?;
         let reached = listed.last().map(|(_, at)| *at);
@@ -311,14 +325,21 @@ impl Engine {
                 .map(|(item, _)| item)
                 .collect()
         };
-        self.read_items(&stale).await?;
+        if !stale.is_empty() {
+            let _reading = self.0.reads.acquire().await?;
+            self.read_items(&stale).await?;
+        }
 
         // After the items: a quit in between reads the page again rather
         // than skipping it.
         let caught_up = {
             let mut walks = self.walks();
-            walks[index].updated_at = reached.or(walks[index].updated_at);
-            walks[index].caught_up = next.is_none();
+            let sync = &mut walks[index];
+            sync.updated_at = reached.or(sync.updated_at);
+            sync.caught_up = next.is_none() && floor.is_some();
+            if sync.caught_up {
+                sync.updated_at = sync.updated_at.max(floor);
+            }
             crate::log_failure(WALKS, self.db().set_kv(WALKS, &*walks));
             walks.iter().filter(|w| w.caught_up).count()
         };
@@ -329,37 +350,22 @@ impl Engine {
     /// Reads `items` in full and stores them.  Returns those GitLab still
     /// has.
     pub(crate) async fn read_items(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
-        let batches = items.chunks(IIDS_AT_ONCE);
-        let found = try_join_all(batches.map(|batch| self.read_batch(batch))).await?;
-        Ok(found.into_iter().flatten().collect())
-    }
-
-    async fn read_batch(&self, items: &[ItemRef]) -> Result<HashSet<ItemRef>> {
-        let _reading = self.0.reads.acquire().await?;
+        // By project, so that a request names as few projects as it can.
         let of = |kind| -> Vec<ItemRef> {
             let of_kind = items.iter().filter(|item| item.kind == kind);
-            of_kind.cloned().collect()
+            let mut of_kind: Vec<ItemRef> = of_kind.cloned().collect();
+            of_kind.sort_by(|a, b| a.project.cmp(&b.project));
+            of_kind
         };
         let (issues, mrs) = (of(ItemKind::Issue), of(ItemKind::MergeRequest));
         let client = &self.0.client;
-        let (issues, mrs) = tokio::try_join!(
-            async {
-                anyhow::Ok(if issues.is_empty() {
-                    Vec::new()
-                } else {
-                    client.find_issues(&issues).await?
-                })
-            },
-            async {
-                anyhow::Ok(if mrs.is_empty() {
-                    Vec::new()
-                } else {
-                    client.find_mrs(&mrs).await?
-                })
-            },
-        )?;
-        let mut found = self.store_found(issues);
-        found.extend(self.store_found(mrs));
+        let issues = issues
+            .chunks(ISSUES_A_READ)
+            .map(|some| client.find_issues(some));
+        let mrs = mrs.chunks(MRS_A_READ).map(|some| client.find_mrs(some));
+        let (issues, mrs) = tokio::try_join!(try_join_all(issues), try_join_all(mrs))?;
+        let mut found = self.store_found(issues.into_iter().flatten().collect());
+        found.extend(self.store_found(mrs.into_iter().flatten().collect()));
         Ok(found)
     }
 
@@ -448,13 +454,13 @@ impl Engine {
         self.set_sync_status(|s| s.iteration_added_pending = false);
     }
 
-    async fn recheck_now(&self) -> Result<()> {
+    async fn recheck_now(&self, issues: bool) -> Result<()> {
         let Ok(_running) = self.0.rechecking.try_lock() else {
             return Ok(());
         };
         let started = Instant::now();
         self.set_sync_status(|s| s.rechecking = true);
-        let result = self.recheck().await;
+        let result = self.recheck(issues).await;
         let error = result.as_ref().err().map(|e| format!("{e:#}"));
         tracing::info!(ms = started.elapsed().as_millis(), error, "recheck");
         self.set_sync_status(|s| {
@@ -464,14 +470,25 @@ impl Engine {
         result
     }
 
-    async fn recheck(&self) -> Result<()> {
+    /// Reads every open merge request again, and with `issues` every open
+    /// issue, and drops those GitLab no longer has.  A refresh already brings
+    /// every change to an issue; only one deleted outright needs this.
+    async fn recheck(&self, issues: bool) -> Result<()> {
         let ask = |sync: &WalkSync| PageAsk {
             walk: sync.walk.clone(),
             open_only: true,
             updated_after: None,
             after: None,
         };
-        let mut asks: Vec<PageAsk> = self.walks().iter().map(ask).collect();
+        // A walk at the present has stored all it lists, so what is stored as
+        // open is all there is to check.  Listing the 1,300 open items took
+        // three times as long as reading them, and asking for the issues'
+        // dates alone took as long as reading the issues.
+        let mut asks: Vec<PageAsk> = {
+            let walks = self.walks();
+            let behind = walks.iter().filter(|sync| !sync.caught_up);
+            behind.map(ask).collect()
+        };
         let mut listed = HashMap::<ItemRef, DateTime<Utc>>::new();
         while !asks.is_empty() {
             let pages = self.0.client.list_pages(&asks).await;
@@ -490,6 +507,7 @@ impl Engine {
             let store = self.read();
             let unlisted: Vec<ItemRef> = store
                 .list_open()
+                .filter(|item| issues || item.kind == ItemKind::MergeRequest)
                 .filter(|item| !listed.contains_key(item))
                 .collect();
             // Every listed merge request: its pipeline and merge status

@@ -308,14 +308,13 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
         lab.state_of(&ItemRef::merge_request("g/p", "5")).as_deref(),
         Some("opened")
     );
-    // The issues, at the present since the first refresh, are asked only for
-    // what changed after the one stored, a second back; nothing is read in
-    // full.
+    // The issue walk asks only for what changed after the issue it stored,
+    // a second back, and reads nothing in full.
     let gitlab = lab.gitlab();
     let issues: Vec<&Value> = gitlab
         .asked
         .iter()
-        .filter(|(name, _)| name.ends_with("Issues") || *name == "listWorkItems")
+        .filter(|(name, vars)| *name == "listWorkItems" && vars["iids"].is_null())
         .map(|(_, vars)| vars)
         .collect();
     assert_eq!(issues.len(), 1);
@@ -326,6 +325,8 @@ fn a_walk_resumes_from_where_it_got_to_whatever_the_others_did() {
 fn once_the_walks_are_at_the_present_one_listing_moves_them_and_what_they_do_not_list() {
     let lab = Lab::new(None);
     lab.gitlab().issues.push(work_item("g/p#1", "OPEN", NOON));
+    // The second finds every walk at its end with a time to hold them to.
+    lab.rt.block_on(lab.engine.refresh()).unwrap();
     lab.rt.block_on(lab.engine.refresh()).unwrap();
     // Outside the tracking project and assigned to nobody: no walk lists it.
     let outside = ItemRef::issue("x/y", "3");
