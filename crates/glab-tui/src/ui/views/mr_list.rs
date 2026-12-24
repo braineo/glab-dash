@@ -211,7 +211,7 @@ pub fn render(
         Constraint::Length(9),  // State
         Constraint::Length(12), // Author
         Constraint::Length(12), // Reviewer
-        Constraint::Length(12), // +/- diff
+        Constraint::Length(14), // +/- diff
         Constraint::Length(12), // Pipeline
         Constraint::Length(3),  // Approved (icon only)
         Constraint::Length(8),  // Threads
