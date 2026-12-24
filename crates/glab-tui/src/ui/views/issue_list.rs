@@ -4,6 +4,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use std::sync::Arc;
 
 use crate::cmd::{Effects, EventResult};
 use crate::keybindings::KeyAction;
@@ -33,7 +34,12 @@ impl IssueListState {
         list_model::handle_key(&mut self.list, &mut self.filter, key, action, fx)
     }
 
-    pub fn apply_filters(&mut self, issues: &[Issue], scope: Scope, label_orders: &LabelOrders) {
+    pub fn apply_filters(
+        &mut self,
+        issues: &[Arc<Issue>],
+        scope: Scope,
+        label_orders: &LabelOrders,
+    ) {
         let anchor = self.list.anchor(issues);
         self.list.indices = issues
             .iter()
@@ -57,7 +63,7 @@ impl IssueListState {
         self.list.restore(issues, anchor.as_deref());
     }
 
-    pub fn selected_issue<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+    pub fn selected_issue<'a>(&self, issues: &'a [Arc<Issue>]) -> Option<&'a Arc<Issue>> {
         self.list.selected_item(issues)
     }
 }
@@ -66,7 +72,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     state: &mut IssueListState,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     ctx: &crate::ui::RenderCtx<'_>,
 ) {
     let label_colors = ctx.label_colors;

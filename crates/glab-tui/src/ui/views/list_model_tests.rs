@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
 use super::*;
@@ -21,16 +23,16 @@ fn test_item_list_default_is_empty() {
 
 #[test]
 fn test_item_list_selected_item() {
-    let items = vec![10, 20, 30];
+    let items = [10, 20, 30].map(Arc::new);
     let mut list: ItemList<i32> = ItemList {
         indices: vec![2, 0], // points to items[2]=30, items[0]=10
         ..Default::default()
     };
     list.table_state.select(Some(0));
 
-    assert_eq!(list.selected_item(&items), Some(&30));
+    assert_eq!(list.selected_item(&items).map(|i| **i), Some(30));
     list.table_state.select(Some(1));
-    assert_eq!(list.selected_item(&items), Some(&10));
+    assert_eq!(list.selected_item(&items).map(|i| **i), Some(10));
 }
 
 #[test]
@@ -296,7 +298,7 @@ impl Item for Row {
 
 #[test]
 fn a_rebuild_keeps_the_cursor_on_its_item_wherever_it_lands() {
-    let items = [Row("p#1"), Row("p#2"), Row("p#3")];
+    let items = ["p#1", "p#2", "p#3"].map(|r| Arc::new(Row(r)));
     let mut list: ItemList<Row> = ItemList {
         indices: vec![0, 1, 2],
         ..Default::default()
@@ -326,7 +328,7 @@ fn a_rebuild_keeps_the_cursor_on_its_item_wherever_it_lands() {
 
 #[test]
 fn a_list_with_no_cursor_yet_starts_at_the_top() {
-    let items = [Row("p#1"), Row("p#2")];
+    let items = ["p#1", "p#2"].map(|r| Arc::new(Row(r)));
     let mut list: ItemList<Row> = ItemList {
         indices: vec![0, 1],
         ..Default::default()
@@ -339,7 +341,7 @@ fn a_list_with_no_cursor_yet_starts_at_the_top() {
 
 #[test]
 fn a_rebuild_keeps_the_cursor_on_its_screen_row() {
-    let items: Vec<Row> = ["p#1", "p#2", "p#3", "p#4", "p#5"].map(Row).into();
+    let items = ["p#1", "p#2", "p#3", "p#4", "p#5"].map(|r| Arc::new(Row(r)));
     let mut list: ItemList<Row> = ItemList {
         indices: vec![0, 1, 2, 3, 4],
         ..Default::default()
@@ -355,7 +357,7 @@ fn a_rebuild_keeps_the_cursor_on_its_screen_row() {
 
 #[test]
 fn a_search_from_deep_in_the_list_shows_every_match() {
-    let items: Vec<Row> = ["p#1", "p#2", "p#3", "p#4", "p#5"].map(Row).into();
+    let items = ["p#1", "p#2", "p#3", "p#4", "p#5"].map(|r| Arc::new(Row(r)));
     let mut list: ItemList<Row> = ItemList {
         indices: (0..5).collect(),
         ..Default::default()

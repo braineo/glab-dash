@@ -1,5 +1,4 @@
 use super::{App, Overlay, View};
-use crate::cmd::Cmd;
 use crate::ui::components::{chord_popup, picker};
 use crate::ui::views::list_model::UserFilter;
 use glab_core::filter::{Field, FilterCondition, Op};
@@ -34,7 +33,7 @@ impl App {
             labels.push("⊘ Clear sort".to_string());
         }
 
-        for p in &self.ctx.config.sort_presets {
+        for p in &self.ctx.config().sort_presets {
             if p.kind == kind {
                 labels.push(format!("▸ {}", p.name));
             }
@@ -48,7 +47,7 @@ impl App {
             labels.push(field.name().to_string());
         }
 
-        for order in &self.ctx.config.label_sort_orders {
+        for order in &self.ctx.config().label_sort_orders {
             labels.push(format!("{}::", order.scope));
         }
 
@@ -113,13 +112,13 @@ impl App {
     fn apply_sort_specs(&mut self, specs: Vec<glab_core::sort::SortSpec>) {
         self.active_filter_mut().sort_specs = specs;
         self.ui.dirty.view_state = true;
-        self.ui.pending_cmds.push(Cmd::PersistViewState);
+        self.ui.dirty.persist_view_state = true;
     }
 
     fn apply_sort_preset(&mut self, name: &str) {
         let specs = self
             .ctx
-            .config
+            .config()
             .sort_presets
             .iter()
             .find(|p| p.name == name)
@@ -128,11 +127,11 @@ impl App {
     }
 
     pub(super) fn apply_preset(&mut self, name: &str) {
-        if let Some(preset) = self.ctx.config.filters.iter().find(|f| f.name == name) {
+        if let Some(preset) = self.ctx.config().filters.iter().find(|f| f.name == name) {
             let conditions = preset.conditions.clone();
             self.active_filter_mut().conditions = conditions;
             self.ui.dirty.view_state = true;
-            self.ui.pending_cmds.push(Cmd::PersistViewState);
+            self.ui.dirty.persist_view_state = true;
         }
     }
 
@@ -153,11 +152,11 @@ impl App {
             labels.push("⊘ Clear all".to_string());
         }
 
-        let has_presets = self.ctx.config.filters.iter().any(|f| f.kind == kind);
+        let has_presets = self.ctx.config().filters.iter().any(|f| f.kind == kind);
         if has_presets {
             labels.push(chord_popup::DIVIDER.to_string());
             labels.push(format!("{}Presets", chord_popup::HEADER));
-            for f in &self.ctx.config.filters {
+            for f in &self.ctx.config().filters {
                 if f.kind == kind {
                     labels.push(format!("▸ {}", f.name));
                 }
@@ -194,7 +193,7 @@ impl App {
                 conditions.remove(idx);
             }
             self.ui.dirty.view_state = true;
-            self.ui.pending_cmds.push(Cmd::PersistViewState);
+            self.ui.dirty.persist_view_state = true;
             self.action_show_filter_menu();
         }
     }
@@ -253,7 +252,7 @@ impl App {
                     .conditions
                     .push(FilterCondition { field, op, value });
                 app.ui.dirty.view_state = true;
-                app.ui.pending_cmds.push(Cmd::PersistViewState);
+                app.ui.dirty.persist_view_state = true;
                 app.action_show_filter_menu();
             }),
         };
@@ -262,20 +261,21 @@ impl App {
     pub(super) fn action_clear_filters(&mut self) {
         self.active_filter_mut().conditions.clear();
         self.ui.dirty.view_state = true;
-        self.ui.pending_cmds.push(Cmd::PersistViewState);
+        self.ui.dirty.persist_view_state = true;
     }
 
     fn get_filter_suggestions(&self, field: &Field) -> Vec<String> {
+        let store = self.ctx.engine.read();
         match field {
-            Field::Label => self.data.labels.iter().map(|l| l.name.clone()).collect(),
+            Field::Label => store.labels().iter().map(|l| l.name.clone()).collect(),
             Field::State => {
                 let mut states = vec![
                     "opened".to_string(),
                     "closed".to_string(),
                     "merged".to_string(),
                 ];
-                for statuses in self.data.work_item_statuses.values() {
-                    for s in statuses {
+                for project in self.ctx.config().all_tracking_projects() {
+                    for s in store.statuses(&project) {
                         let name = s.name.to_lowercase();
                         if !states
                             .iter()

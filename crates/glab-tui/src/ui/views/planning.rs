@@ -2,6 +2,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
 
@@ -92,7 +93,7 @@ impl PlanningViewState {
             }
             KeyAction::ToggleLayout => {
                 self.toggle_layout();
-                fx.dirty.issues = true;
+                fx.dirty.view_state = true;
             }
             _ => return EventResult::Bubble,
         }
@@ -100,7 +101,7 @@ impl PlanningViewState {
         EventResult::Consumed
     }
 
-    pub fn selected_issue<'a>(&self, issues: &'a [Issue]) -> Option<&'a Issue> {
+    pub fn selected_issue<'a>(&self, issues: &'a [Arc<Issue>]) -> Option<&'a Arc<Issue>> {
         self.columns[self.focused_column].list.selected_item(issues)
     }
 
@@ -151,7 +152,12 @@ impl PlanningViewState {
 
     /// By iteration; each column's own fuzzy search and sort run afterwards.
     /// Open issues only: planning is about work still to do.
-    pub fn partition_issues(&mut self, issues: &[Issue], scope: Scope, label_orders: &LabelOrders) {
+    pub fn partition_issues(
+        &mut self,
+        issues: &[Arc<Issue>],
+        scope: Scope,
+        label_orders: &LabelOrders,
+    ) {
         let anchors: Vec<_> = self
             .columns
             .iter()
@@ -213,7 +219,7 @@ pub fn render(
     frame: &mut Frame,
     area: Rect,
     state: &mut PlanningViewState,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     config: &Config,
     active_team: Option<usize>,
     ctx: &RenderCtx,
@@ -254,7 +260,7 @@ fn render_column(
     area: Rect,
     state: &mut PlanningViewState,
     col_idx: usize,
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     team_members: &[String],
     is_focused: bool,
     _ctx: &RenderCtx,
@@ -408,7 +414,7 @@ fn column_title(state: &PlanningViewState, col_idx: usize) -> String {
 
 fn member_stats(
     indices: &[usize],
-    issues: &[Issue],
+    issues: &[Arc<Issue>],
     team_members: &[String],
 ) -> Vec<(String, usize, u32)> {
     let mut stats: Vec<(String, usize, u32)> = Vec::new();

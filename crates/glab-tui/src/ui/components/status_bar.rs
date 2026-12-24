@@ -29,8 +29,8 @@ pub struct StatusBarProps<'a> {
     pub loading: bool,
     pub error: Option<&'a str>,
     pub notice: Option<&'a str>,
-    pub last_fetched_at: Option<u64>,
-    pub last_fetch_ms: Option<u64>,
+    /// When the last refresh ended and how long it took.
+    pub last_refresh: Option<(chrono::DateTime<chrono::Utc>, std::time::Duration)>,
     pub background: Option<String>,
     pub hints: &'a [(&'a str, &'a str)],
 }
@@ -73,17 +73,13 @@ pub fn render(frame: &mut Frame, area: Rect, props: &StatusBarProps) {
         ));
     }
 
-    if let Some(ts) = props.last_fetched_at {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let age = now.saturating_sub(ts);
-        let duration_str = props
-            .last_fetch_ms
-            .map_or(String::new(), |ms| format!(" {ms}ms"));
+    if let Some((at, took)) = props.last_refresh {
+        let age = (chrono::Utc::now() - at)
+            .num_seconds()
+            .max(0)
+            .unsigned_abs();
         spans.push(Span::styled(
-            format!(" ({}{duration_str})", format_age(age)),
+            format!(" ({} {}ms)", format_age(age), took.as_millis()),
             styles::help_desc_style(),
         ));
     }

@@ -13,9 +13,14 @@ use crossterm::{
 use futures::StreamExt;
 use tokio::sync::mpsc;
 
-use crate::app::{App, AsyncMsg};
+use crate::app::{App, Done};
+use crate::script::ScriptMsg;
 
-pub async fn run(mut app: App, mut async_rx: mpsc::UnboundedReceiver<AsyncMsg>) -> Result<()> {
+pub async fn run(
+    mut app: App,
+    mut done_rx: mpsc::UnboundedReceiver<Done>,
+    mut script_rx: mpsc::UnboundedReceiver<ScriptMsg>,
+) -> Result<()> {
     // `try_init` gives raw mode, the alternate screen and a panic hook that
     // undoes both.  Mouse capture and the keyboard flags are ours to unset.
     // ponytail: the panic hook does not know about those two, so a panic leaves
@@ -33,13 +38,7 @@ pub async fn run(mut app: App, mut async_rx: mpsc::UnboundedReceiver<AsyncMsg>) 
 
     let mut event_stream = EventStream::new();
 
-    let refresh_interval = Duration::from_secs(app.ctx.config.refresh_interval_secs);
-    let mut refresh_timer = tokio::time::interval(refresh_interval);
-    refresh_timer.tick().await; // consume the immediate first tick
-
-    app.load_from_db();
-    app.fetch_all();
-    app.recheck_open();
+    let mut changed = app.ctx.engine.subscribe();
 
     // Block on select! for the first event, then drain the rest before
     // rendering once, so a burst of held keys coalesces into one paint.
@@ -64,14 +63,9 @@ pub async fn run(mut app: App, mut async_rx: mpsc::UnboundedReceiver<AsyncMsg>) 
                     _ => {}
                 }
             }
-            Some(msg) = async_rx.recv() => {
-                app.process_async_msg(msg);
-                app.ui.needs_redraw = true;
-            }
-            _ = refresh_timer.tick() => {
-                app.fetch_all();
-                app.ui.needs_redraw = true;
-            }
+            Some(done) = done_rx.recv() => app.process_done(done),
+            Some(msg) = script_rx.recv() => app.process_script_msg(msg),
+            Ok(()) = changed.changed() => app.process_change(),
         }
 
         let mut quit = false;
@@ -84,9 +78,8 @@ pub async fn run(mut app: App, mut async_rx: mpsc::UnboundedReceiver<AsyncMsg>) 
                 break;
             }
         }
-        while let Ok(msg) = async_rx.try_recv() {
-            app.process_async_msg(msg);
-            app.ui.needs_redraw = true;
+        while let Ok(done) = done_rx.try_recv() {
+            app.process_done(done);
         }
         if quit {
             break;

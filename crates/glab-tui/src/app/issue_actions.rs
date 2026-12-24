@@ -1,15 +1,14 @@
 //! What a focused issue answers to differently from a merge request; the rest
 //! is in [`item_actions`](super::item_actions).
 
-use crate::cmd::{Cmd, EventResult};
+use crate::cmd::EventResult;
 use crate::keybindings::KeyAction;
 use crate::ui::components::chord_popup;
-use glab_core::domain::{
-    Issue, Item, Iteration, ProjectLabel, StatusCategory, User, WorkItemStatus,
-};
+use glab_core::domain::{Issue, Item, ItemRef, Iteration, StatusCategory, WorkItemStatus};
+use glab_engine::Store;
 
 use super::item_actions;
-use super::{AppCtx, AppData, AsyncMsg, Overlay, UiState};
+use super::{App, AppCtx, Overlay, UiState};
 
 use crate::binding_group;
 
@@ -30,134 +29,68 @@ pub fn handle_action_key(
     issue: &Issue,
     action: KeyAction,
     ctx: &AppCtx,
-    data: &AppData,
+    store: &Store,
     ui: &mut UiState,
 ) -> EventResult {
+    let item = issue.item_ref();
     match action {
         KeyAction::SetStatus | KeyAction::ToggleState => {
-            fetch_or_show_status_chord(
-                issue.project_path(),
-                &issue.id,
-                &issue.iid,
-                action == KeyAction::ToggleState,
-                ctx,
-                data,
-                ui,
-            );
+            let close_only = action == KeyAction::ToggleState;
+            // Also a project that defines none: asked again each time.
+            if store.statuses(&item.project).is_empty() {
+                ui.loading = true;
+                ctx.run(
+                    ctx.engine.load_statuses(&item.project),
+                    move |app, loaded| {
+                        app.ui.loading = false;
+                        match loaded {
+                            Ok(()) => app.show_status_chord(&item, close_only),
+                            Err(e) => app.show_error(format!("Statuses: {e:#}")),
+                        }
+                    },
+                );
+            } else {
+                show_status_chord(&item, close_only, store, ui);
+            }
         }
         // GitLab resolves merge request threads only.
         KeyAction::ResolveThread => {
             ui.error = Some("GitLab does not support resolving issue threads".to_string());
         }
         KeyAction::MoveIteration => {
-            show_iteration_chord(&issue.id, data, ui);
+            let group = ctx.config().team_tracking_group(ui.active_team);
+            show_iteration_chord(item, store.iterations(group), ui);
         }
-        _ => return item_actions::handle_key(action, issue, ctx, data, ui),
+        _ => return item_actions::handle_key(action, issue, ctx, store, ui),
     }
     EventResult::Consumed
 }
 
-pub fn update_labels(
-    issue: &mut Issue,
-    labels: &[String],
-    all_labels: &[ProjectLabel],
-    ctx: &AppCtx,
-    ui: &mut UiState,
-) {
-    let old_labels = &issue.labels;
-    let new_set: std::collections::HashSet<&str> = labels.iter().map(String::as_str).collect();
-    let old_set: std::collections::HashSet<&str> = old_labels.iter().map(String::as_str).collect();
-
-    let label_id =
-        |name: &str| -> Option<u64> { all_labels.iter().find(|l| l.name == name).map(|l| l.id) };
-
-    let add_gids: Vec<String> = new_set
-        .difference(&old_set)
-        .filter_map(|name| label_id(name))
-        .map(|id| format!("gid://gitlab/Label/{id}"))
-        .collect();
-    let remove_gids: Vec<String> = old_set
-        .difference(&new_set)
-        .filter_map(|name| label_id(name))
-        .map(|id| format!("gid://gitlab/Label/{id}"))
-        .collect();
-
-    issue.labels = labels.to_vec();
-    let issue_id = issue.id.clone();
-    let input = serde_json::json!({
-        "labelsWidget": {
-            "addLabelIds": add_gids,
-            "removeLabelIds": remove_gids,
-        }
-    });
-    ctx.spawn(|client| async move {
-        AsyncMsg::IssueUpdated(client.update_issue(&issue_id, input).await)
-    });
-    ui.dirty.issues = true;
-}
-
-pub fn update_assignee(issue: &mut Issue, username: &str, ctx: &AppCtx, ui: &mut UiState) {
-    let placeholder = User {
-        id: String::new(),
-        username: username.to_string(),
-    };
-    issue.assignees = vec![placeholder];
-
-    let issue_id = issue.id.clone();
-    let username = username.to_string();
-    ctx.spawn(|client| async move {
-        match client.search_users(&username).await {
-            Ok(users) => match users.first() {
-                Some(user) => {
-                    let input = serde_json::json!({
-                        "assigneesWidget": { "assigneeIds": [user.id] }
-                    });
-                    AsyncMsg::IssueUpdated(client.update_issue(&issue_id, input).await)
-                }
-                None => AsyncMsg::ActionDone(Err(anyhow::anyhow!("User '{username}' not found"))),
-            },
-            Err(e) => AsyncMsg::ActionDone(Err(e)),
-        }
-    });
-    ui.dirty.issues = true;
-}
-
-fn fetch_or_show_status_chord(
-    project: &str,
-    issue_id: &str,
-    iid: &str,
-    close_only: bool,
-    ctx: &AppCtx,
-    data: &AppData,
-    ui: &mut UiState,
-) {
-    if let Some(statuses) = data.work_item_statuses.get(project)
-        && !statuses.is_empty()
-    {
-        build_status_chord(project, issue_id, iid, close_only, statuses, data, ui);
-        return;
+impl App {
+    fn show_status_chord(&mut self, item: &ItemRef, close_only: bool) {
+        let store = self.ctx.engine.read();
+        show_status_chord(item, close_only, &store, &mut self.ui);
     }
-    let project = project.to_string();
-    let issue_id = issue_id.to_string();
-    let iid = iid.to_string();
-    ui.loading = true;
-    ctx.spawn(|client| async move {
-        let result = client.fetch_work_item_statuses(&project).await;
-        AsyncMsg::StatusesLoaded(result, project, Some((issue_id, iid)), close_only)
-    });
 }
 
-pub fn build_status_chord(
-    project: &str,
-    issue_id: &str,
-    iid: &str,
+/// A project with no statuses of its own closes and reopens instead.
+fn show_status_chord(item: &ItemRef, close_only: bool, store: &Store, ui: &mut UiState) {
+    let statuses = store.statuses(&item.project);
+    let state = store.find(item).map_or("opened", Item::state);
+    let no_settled = !statuses.iter().any(|s| s.category().is_settled());
+    if statuses.is_empty() || (close_only && no_settled) {
+        show_close_reopen_confirm(item.clone(), state, ui);
+    } else {
+        build_status_chord(item.clone(), close_only, statuses, ui);
+    }
+}
+
+fn build_status_chord(
+    item: ItemRef,
     close_only: bool,
     statuses: &[WorkItemStatus],
-    data: &AppData,
     ui: &mut UiState,
 ) {
-    let iid_owned = iid.to_string();
-    let issue_id_owned = issue_id.to_string();
     let is_duplicate = |s: &WorkItemStatus| s.name.to_lowercase().contains("duplicate");
 
     let mut sorted_indices: Vec<usize> = (0..statuses.len())
@@ -181,8 +114,6 @@ pub fn build_status_chord(
     }
     let all_names: Vec<String> = statuses.iter().map(|s| s.name.clone()).collect();
 
-    let project_owned = project.to_string();
-
     let (title, options): (_, Vec<(String, String)>) = if close_only {
         let mut close_items: Vec<(usize, StatusCategory)> = statuses
             .iter()
@@ -190,17 +121,6 @@ pub fn build_status_chord(
             .map(|(i, s)| (i, s.category()))
             .filter(|(_, category)| category.is_settled())
             .collect();
-
-        if close_items.is_empty() {
-            let item_state = data
-                .issues
-                .iter()
-                .find(|i| i.id == issue_id)
-                .map_or("opened", |i| i.state.as_str());
-            show_close_reopen_confirm(issue_id, iid, item_state, ui);
-            return;
-        }
-
         close_items.sort_by_key(|(_, category)| u8::from(category.is_canceled()));
 
         (
@@ -225,43 +145,31 @@ pub fn build_status_chord(
     ui.overlay = Overlay::Chord {
         state: chord_popup::ChordState::from_options(title, options, max_code_len)
             .with_kind(chord_popup::ChordKind::Status),
-        on_complete: Box::new(move |value, app| {
-            app.set_issue_status(&project_owned, &issue_id_owned, &iid_owned, &value);
+        on_complete: Box::new(move |status, app| {
+            app.ctx.report(app.ctx.engine.set_status(&item, &status));
         }),
     };
 }
 
-pub fn show_close_reopen_confirm(issue_id: &str, iid: &str, item_state: &str, ui: &mut UiState) {
-    let issue_id = issue_id.to_string();
-    let (verb, new_state) = if item_state == "opened" {
-        ("Close", "closed")
-    } else {
-        ("Reopen", "opened")
-    };
+fn show_close_reopen_confirm(item: ItemRef, state: &str, ui: &mut UiState) {
+    let closing = state == "opened";
+    let verb = if closing { "Close" } else { "Reopen" };
     ui.overlay = Overlay::Confirm {
         title: format!("{verb} Issue"),
-        message: format!("{verb} issue #{iid}?"),
+        message: format!("{verb} issue #{}?", item.iid),
         on_accept: Some(Box::new(move |app| {
-            if let Some(pos) = app.data.issues.iter().position(|i| i.id == issue_id) {
-                app.data.issues[pos].state = new_state.to_string();
-                app.data.issues[pos].updated_at = chrono::Utc::now();
-                app.ui.dirty.issues = true;
-                app.ui
-                    .pending_cmds
-                    .push(Cmd::PersistIssues(vec![issue_id.clone()]));
-            }
-            app.ui.pending_cmds.push(if new_state == "closed" {
-                Cmd::SpawnCloseIssue { issue_id }
+            let engine = &app.ctx.engine;
+            app.ctx.report(if closing {
+                engine.close(&item)
             } else {
-                Cmd::SpawnReopenIssue { issue_id }
+                engine.reopen(&item)
             });
         })),
     };
 }
 
-fn show_iteration_chord(issue_id: &str, data: &AppData, ui: &mut UiState) {
-    let issue_id = issue_id.to_string();
-    let current_pos = data.iterations.iter().position(|i| i.state == "current");
+fn show_iteration_chord(item: ItemRef, iterations: &[Iteration], ui: &mut UiState) {
+    let current_pos = iterations.iter().position(|i| i.state == "current");
 
     let mut display_opts: Vec<(String, String)> = Vec::new();
     let mut action_map: Vec<(String, Option<Iteration>)> = Vec::new();
@@ -270,7 +178,7 @@ fn show_iteration_chord(issue_id: &str, data: &AppData, ui: &mut UiState) {
 
     if let Some(pos) = current_pos {
         for (i, prefix_char) in prefixes.iter().enumerate() {
-            if let Some(it) = data.iterations.get(pos + i) {
+            if let Some(it) = iterations.get(pos + i) {
                 let start = it.start_date.as_deref().unwrap_or("?");
                 let end = it.due_date.as_deref().unwrap_or("?");
                 let it_title = it.title.as_deref().unwrap_or("");
@@ -302,7 +210,7 @@ fn show_iteration_chord(issue_id: &str, data: &AppData, ui: &mut UiState) {
                 .into_iter()
                 .find(|(t, _)| t == &value)
                 .and_then(|(_, it)| it);
-            app.apply_iteration_move(&issue_id, target.as_ref());
+            app.ctx.report(app.ctx.engine.move_iteration(&item, target));
         }),
     };
 }

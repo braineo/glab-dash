@@ -1,4 +1,5 @@
-use glab_api::{GitLabClient, IssueState, MrState};
+use glab_api::{GitLabClient, PageAsk, Walk};
+use glab_core::domain::ItemRef;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -68,7 +69,7 @@ async fn follows_the_cursor_to_the_last_page() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], Some(IssueState::Opened), None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -88,7 +89,7 @@ async fn resumes_from_the_cursor_the_previous_page_returned() {
     .await;
 
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -103,7 +104,7 @@ async fn stops_when_the_connection_is_absent() {
     let (_server, client) = mock_graphql(vec![json!({ "data": { "project": null } })]).await;
 
     let mrs = client
-        .list_project_mrs(&["g/gone".to_string()], Some(MrState::Opened), None)
+        .find_mrs(&[ItemRef::merge_request("g/gone", "1")])
         .await
         .unwrap();
 
@@ -119,7 +120,7 @@ async fn deduplicates_across_namespaces() {
     .await;
 
     let issues = client
-        .list_namespace_issues(&["g/a".to_string(), "g/b".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/a", "1"), ItemRef::issue("g/b", "1")])
         .await
         .unwrap();
 
@@ -138,7 +139,7 @@ async fn top_level_errors_fail_the_call() {
     .await;
 
     let err = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap_err();
 
@@ -188,7 +189,7 @@ async fn retries_a_page_the_transport_failed() {
     let client = GitLabClient::new(&server.uri(), "token").unwrap();
 
     let issues = client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap();
 
@@ -199,7 +200,7 @@ async fn retries_a_page_the_transport_failed() {
 async fn issue_from(work_item: Value) -> glab_core::domain::Issue {
     let (_server, client) = mock_graphql(vec![work_item_page(&[work_item], None)]).await;
     client
-        .list_namespace_issues(&["g/p".to_string()], None, None)
+        .find_issues(&[ItemRef::issue("g/p", "1")])
         .await
         .unwrap()
         .pop()
@@ -286,39 +287,42 @@ fn updated_at_page(reference: &str) -> Value {
 
 #[tokio::test]
 async fn reads_updated_at_from_wherever_the_walk_keeps_its_connection() {
-    let (_server, client) = mock_graphql(vec![
-        json!({ "data": { "namespace": { "workItems": updated_at_page("g/p#1") } } }),
-        json!({ "data": { "issues": updated_at_page("g/p#2") } }),
-        json!({ "data": { "project": { "mergeRequests": updated_at_page("g/p!3") } } }),
-        json!({ "data": { "user": { "reviewRequestedMergeRequests": updated_at_page("g/p!4") } } }),
-        json!({ "data": { "user": null } }),
-    ])
+    let (server, client) = mock_graphql(vec![json!([
+        { "data": { "namespace": { "workItems": updated_at_page("g/p#1") } } },
+        { "data": { "issues": updated_at_page("g/p#2") } },
+        { "data": { "project": { "mergeRequests": updated_at_page("g/p!3") } } },
+        { "data": { "user": { "reviewRequestedMergeRequests": updated_at_page("g/p!4") } } },
+        { "data": { "user": null } },
+        { "data": null, "errors": [{ "message": "refused" }] },
+    ])])
     .await;
-
-    let mut references = Vec::new();
     let reviewer = glab_api::UserMrRole::Reviewer;
-    for page in [
-        client
-            .namespace_issues_updated_at_page("g", None, None, None)
-            .await,
-        client
-            .assigned_issues_updated_at_page("me", None, None, None)
-            .await,
-        client
-            .project_mrs_updated_at_page("g/p", None, None, None)
-            .await,
-        client
-            .user_mrs_updated_at_page("me", reviewer, None, None, None)
-            .await,
-        client
-            .user_mrs_updated_at_page("gone", reviewer, None, None, None)
-            .await,
-    ] {
+    let asks = [
+        Walk::Namespace("g".into()),
+        Walk::Member("me".into()),
+        Walk::MrProject("g/p".into()),
+        Walk::MrMember("me".into(), reviewer),
+        Walk::MrMember("gone".into(), reviewer),
+        Walk::Member("refused".into()),
+    ]
+    .map(|walk| PageAsk {
+        walk,
+        open_only: false,
+        updated_after: None,
+        after: None,
+    });
+
+    let mut pages = client.list_pages(&asks).await;
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let refused = pages.pop().unwrap().unwrap_err();
+    assert!(refused.to_string().contains("refused"), "{refused}");
+    let mut references = Vec::new();
+    for page in pages {
         let (nodes, next) = page.unwrap();
         assert!(next.is_none());
         references.extend(nodes.into_iter().map(|(item, _)| item.reference()));
     }
-
     assert_eq!(references, ["g/p#1", "g/p#2", "g/p!3", "g/p!4"]);
 }
 

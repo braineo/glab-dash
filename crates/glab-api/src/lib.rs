@@ -11,8 +11,10 @@ pub mod merge_requests;
 pub mod meta;
 pub mod planning;
 pub mod related;
+pub mod walks;
 pub mod wire;
 
 pub use client::{GitLabClient, NotFound};
 pub use issues::IssueState;
 pub use merge_requests::{MrState, UserMrRole};
+pub use walks::{Changed, PageAsk, Walk};
